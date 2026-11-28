@@ -1,0 +1,50 @@
+# SUTRYN
+
+**The operating room's second sight.**
+
+> **Status: planning and issue-driven engineering.** This repository currently documents an intended product; do not interpret product claims as implemented functionality, clinical validation, or a deployed patient-care system.
+
+Sutryn is an emerging surgical intelligence workspace intended to combine:
+- **Sight** — procedural context derived from incoming surgical video, paired with an interactive *reference* anatomy experience.
+- **Memory** — searchable, source-linked recall of earlier recorded moments.
+- **Sentinel** — contextual checkpoints that ask for human confirmation and disclose supporting evidence.
+
+Our first milestone will demonstrate these capabilities using **simulated or appropriately permissioned surgical media**, with truthful unknown states. A single compelling procedure can anchor the demo, but the underlying pipeline must accept new supported clips, cases, and profiles without changing application code or using fixed demo timestamps.
+
+## Start here
+
+**[Engineering roadmap and project entry gate → Issue #1](https://github.com/CosmasMandikonza/Sutryn/issues/1)**
+
+There are **17 numbered workstreams** (SUT-01 through SUT-17), each with a concrete user outcome, file/architecture guidance, failure cases, acceptance criteria and a scoped IBM Bob prompt. They are **open planning issues, not completed features**.
+
+| Gate | Work | Related issues |
+| --- | --- | --- |
+| 0 — Product contract and development standards | Requirements, ORION audit, real case model, Bob-based setup | [#1](https://github.com/CosmasMandikonza/Sutryn/issues/1), [#2](https://github.com/CosmasMandikonza/Sutryn/issues/2), [#3](https://github.com/CosmasMandikonza/Sutryn/issues/3), [#4](https://github.com/CosmasMandikonza/Sutryn/issues/4) |
+| 1 — Real pipeline | Upload, media processing, VideoDB/memory, procedural state, persistence | [#5](https://github.com/CosmasMandikonza/Sutryn/issues/5), [#6](https://github.com/CosmasMandikonza/Sutryn/issues/6), [#7](https://github.com/CosmasMandikonza/Sutryn/issues/7), [#8](https://github.com/CosmasMandikonza/Sutryn/issues/8), [#12](https://github.com/CosmasMandikonza/Sutryn/issues/12) |
+| 2 — Immersive experience | Interactive 3D anatomy, Sentinel, voice, design system, case workspace and landing | [#9](https://github.com/CosmasMandikonza/Sutryn/issues/9), [#10](https://github.com/CosmasMandikonza/Sutryn/issues/10), [#11](https://github.com/CosmasMandikonza/Sutryn/issues/11), [#13](https://github.com/CosmasMandikonza/Sutryn/issues/13), [#14](https://github.com/CosmasMandikonza/Sutryn/issues/14), [#15](https://github.com/CosmasMandikonza/Sutryn/issues/15) |
+| 3 — Prove it | Unseen-case E2E, performance, IBM submission and startup validation | [#16](https://github.com/CosmasMandikonza/Sutryn/issues/16), [#17](https://github.com/CosmasMandikonza/Sutryn/issues/17), [#18](https://github.com/CosmasMandikonza/Sutryn/issues/18) |
+
+## Hard rules
+
+1. **Real functionality, not a one-video trick.** No scripted `if video === demo.mp4`, fixed timestamps, precomputed "AI" output tables, invented medical observations, or no-op buttons.
+2. **Ground every observation.** A model's relevance score is not proof; observations must link to the case and source time.
+3. **Be explicit about uncertainty.** Unsupported procedure, invisible anatomy, failed model, missing transcript, and ambiguous phases are real UI states.
+4. **Separate medical reference from patient-specific guidance.** A beautiful generic 3D organ model is not registered to a patient's anatomy.
+5. **Protect user trust.** Audit review decisions, isolate cases and users, test restarts and failures, keep all demos clearly identified as simulations.
+6. **Design beyond templates.** Editorial Mosaic-inspired landing, genuine premium 3D/video, restrained typography and motion; application UI is precise and readable.
+7. **One issue → one scoped IBM Bob Plan/Agent workflow → tested implementation → reviewed PR.** No feature is complete because a prompt was sent or a screenshot looks good.
+
+## IBM competition workflow
+
+The North America AI Builders Challenge requires **IBM Bob as the primary development tool** and submission of the required SkillsBuild learning certificate for every teammate. The announced deadline has conflicted between public event page (December 10, 2026) and linked official rules (December 2, 2026); get written clarification and until then plan for **December 2**. [Event](https://aibuilderschallenge-na.bemyapp.com/) · [IBM Bob trial](https://bob.ibm.com/trial)
+
+Implementation of application code is planned for IBM Bob after meeting prerequisites. This README and GitHub issues are planning artifacts prepared in advance, **not evidence that development was performed in Bob**.
+
+## Product and design references
+
+- [Founding product thesis in Notion](https://app.notion.com/p/41e011921112817487aecde6d0dd5430)
+- [Red-team stress test in Notion](https://app.notion.com/p/42401192111281d2aecfcf473513dba2)
+- [Mosaic Intelligence](https://mosaicintelligence.xyz/) — inspiration for editorial medical storytelling (do not copy)
+- [ORION reference project](https://cloud.google.com/blog/topics/developers-practitioners/winners-and-highlights-of-the-gemini-live-agent-challenge) — study successful real-time voice, VideoDB and anatomy patterns; implementation reuse subject to permitted rights
+
+**What is implemented today?** Repository planning artifacts only. Actual app code, live integrations, tests, and visual QA are pending issue execution.
