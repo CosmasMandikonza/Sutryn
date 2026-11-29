@@ -11,6 +11,21 @@ Sutryn is an emerging surgical intelligence workspace intended to combine:
 
 Our first milestone will demonstrate these capabilities using **simulated or appropriately permissioned surgical media**, with truthful unknown states. A single compelling procedure can anchor the demo, but the underlying pipeline must accept new supported clips, cases, and profiles without changing application code or using fixed demo timestamps.
 
+
+## 2026-11-29 competition release decision
+
+**Do not attempt all 18 issues as sequential blockers.** The project has **two horizons**:
+
+**IBM entry:** a real, newly uploaded supported simulation clip produces time-aligned observations; a source query seeks the actual clip; a usable workspace displays a credible procedural/unknown state, interactive **reference** anatomy, and (if the observed state supports it) a human-reviewed checkpoint. Then a different unseen case must work without code edits. Build the first working slice through [#4](https://github.com/CosmasMandikonza/Sutryn/issues/4) → [#5](https://github.com/CosmasMandikonza/Sutryn/issues/5) → [#6](https://github.com/CosmasMandikonza/Sutryn/issues/6) → [#7](https://github.com/CosmasMandikonza/Sutryn/issues/7) → [#14](https://github.com/CosmasMandikonza/Sutryn/issues/14), with [#12](https://github.com/CosmasMandikonza/Sutryn/issues/12) durable state, [#8](https://github.com/CosmasMandikonza/Sutryn/issues/8) honest phase feasibility, [#9](https://github.com/CosmasMandikonza/Sutryn/issues/9) interactive anatomy, [#10](https://github.com/CosmasMandikonza/Sutryn/issues/10) contextual checkpoint and [#11](https://github.com/CosmasMandikonza/Sutryn/issues/11) voice as progressive integration. [#13](https://github.com/CosmasMandikonza/Sutryn/issues/13) art direction runs **in parallel**, not at the end; [#15](https://github.com/CosmasMandikonza/Sutryn/issues/15) first landing release focuses on a crafted hero, honest product stage and real CTA. [#16](https://github.com/CosmasMandikonza/Sutryn/issues/16) tests begin with the first upload; [#17](https://github.com/CosmasMandikonza/Sutryn/issues/17) contest compliance and submission prep begin immediately.
+
+**Startup horizon:** real operating-room feeds, broader procedure libraries, enterprise roles/EHR integrations, patient-specific registered anatomy, clinical-grade decision support, expanded education/collaboration and monetization. Architect so these remain possible, but don't pretend they are built or block the IBM working slice. Commercial validation is tracked in [#18](https://github.com/CosmasMandikonza/Sutryn/issues/18).
+
+**Unambiguous release proof:** new-case upload, source-derived behavior, timestamp-to-video seek, unknown/failure state, persisted decision where implemented, and actual desktop/mobile browser walkthrough. Never use an exact filename, hardcoded playback moment, or a fixed AI response to drive the production path.
+
+**Visual proof:** Mosaic-inspired editorial hero with Instrument Serif / Inter Tight and warm porcelain/graphite; relevant anatomical 3D model and dark, video-first surgical console. The model is **reference anatomy**, never claimed to be registered to a real patient. The first application must not look like a research paper or a generic card-based dashboard.
+
+**Contest urgency:** the public event page says **December 10, 2026 at 5 PM Eastern**, while its linked official rules still say **December 2, 2026 at 5 PM Eastern**. Get written clarification; plan conservatively for Dec 2. Bob remains the primary coding tool; planning commits here do not satisfy that requirement.
+
 ## Start here
 
 **[Engineering roadmap and project entry gate → Issue #1](https://github.com/CosmasMandikonza/Sutryn/issues/1)**
