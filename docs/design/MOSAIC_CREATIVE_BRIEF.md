@@ -2,6 +2,10 @@
 
 **Status: creative specification, not a finished implemented design.** Reviewed reference: https://mosaicintelligence.xyz/ . Additional references: https://heypcb.ai/ , https://www.cult-ui.com/docs , https://reactbits.dev/ , https://skiper-ui.com/ . Workstream: [SUT-12](https://github.com/CosmasMandikonza/Sutryn/issues/13) + [SUT-14](https://github.com/CosmasMandikonza/Sutryn/issues/15).
 
+## Implementation precedence — verified component catalog
+
+**November 30, 2026:** [Component Selection & Screen Blueprint](./COMPONENT_SELECTION_AND_SCREEN_BLUEPRINT.md) is the source-backed catalog-to-screen map. It supersedes generic instructions to use named design libraries and clarifies which items are suitable for landing, upload, timeline, status, 3D and inspector. Warm porcelain is only one palette **candidate**, not a locked brand choice. Design must be reviewed through actual desktop/mobile compositions and source-specific integration checks.
+
 ## Visual north star
 
 **Sutryn — The operating room's second sight.**
