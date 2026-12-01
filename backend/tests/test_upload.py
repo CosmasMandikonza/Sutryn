@@ -1,66 +1,73 @@
 from __future__ import annotations
 
-"""Tests for the video upload API (Issue #5)."""
+"""
+Tests for the video upload API (Issues #4 + #5) — PR #19 corrections.
+
+Uses real FFmpeg-generated playable test videos.
+Verifies correct status semantics, duration extraction, and error paths.
+"""
 
 import io
 import uuid
 
-from tests.conftest import make_video_bytes
+from tests.conftest import make_fake_mp4_bytes, read_video_a, read_video_b
 
 
 def _create_case(client, title="Upload Test Case"):
     return client.post("/api/cases", json={"title": title}).json()
 
 
-def _upload(client, case_id: str, filename="sim_a.mp4", data=None):
+def _upload(client, case_id: str, filename: str = "sim_a.mp4", data: bytes | None = None, mime: str = "video/mp4"):
     if data is None:
-        data = make_video_bytes()
+        data = read_video_a()
     return client.post(
         f"/api/cases/{case_id}/assets",
-        files={"file": (filename, io.BytesIO(data), "video/mp4")},
+        files={"file": (filename, io.BytesIO(data), mime)},
     )
 
 
-def test_upload_video(client):
+# ---------------------------------------------------------------------------
+# AT-2: Real upload → status should be "ready" after FFprobe validation
+# ---------------------------------------------------------------------------
+
+def test_upload_real_video_a(client):
+    """Real playable video → status=ready, duration extracted."""
     case = _create_case(client)
-    resp = _upload(client, case["id"])
+    resp = _upload(client, case["id"], filename="sutryn_sim_A_8s.mp4", data=read_video_a())
     assert resp.status_code == 201
     body = resp.json()
-    assert body["asset"]["status"] == "queued"
-    assert body["asset"]["original_filename"] == "sim_a.mp4"
-    assert body["asset"]["size_bytes"] > 0
+    asset = body["asset"]
+    assert asset["status"] == "ready", f"Expected ready, got: {asset['status']} / {asset.get('error_message')}"
+    # Duration should be ~8 seconds (allow ±1s tolerance)
+    assert asset["duration_seconds"] is not None
+    assert 7.0 <= asset["duration_seconds"] <= 9.0, f"Unexpected duration: {asset['duration_seconds']}"
+    assert asset["original_filename"] == "sutryn_sim_A_8s.mp4"
     assert body["stream_url"].startswith("/media/")
-    # stream_url must also be on the asset itself
     assert body["asset"]["stream_url"].startswith("/media/")
 
 
-def test_upload_persists_across_requests(client):
-    """AT-3: uploaded asset must be retrievable after the initial request."""
+def test_upload_real_video_b(client):
+    """Real playable video B (different duration) → status=ready."""
     case = _create_case(client)
-    upload_resp = _upload(client, case["id"])
-    asset_id = upload_resp.json()["asset"]["id"]
-    get_resp = client.get(f"/api/cases/{case['id']}/assets/{asset_id}")
-    assert get_resp.status_code == 200
-    assert get_resp.json()["id"] == asset_id
+    resp = _upload(client, case["id"], filename="sutryn_sim_B_15s.mp4", data=read_video_b())
+    assert resp.status_code == 201
+    asset = resp.json()["asset"]
+    assert asset["status"] == "ready"
+    # Duration should be ~15 seconds
+    assert asset["duration_seconds"] is not None
+    assert 14.0 <= asset["duration_seconds"] <= 16.0, f"Unexpected duration: {asset['duration_seconds']}"
 
 
-def test_list_assets_for_case(client):
-    case = _create_case(client)
-    _upload(client, case["id"], filename="a.mp4")
-    _upload(client, case["id"], filename="b.mp4")
-    resp = client.get(f"/api/cases/{case['id']}/assets")
-    assert resp.status_code == 200
-    names = [a["original_filename"] for a in resp.json()]
-    assert "a.mp4" in names
-    assert "b.mp4" in names
-
+# ---------------------------------------------------------------------------
+# AT-5: Case isolation
+# ---------------------------------------------------------------------------
 
 def test_two_cases_asset_isolation(client):
-    """AT-5: assets uploaded to case A must not appear under case B."""
+    """Assets uploaded to case A must not appear under case B."""
     case_a = _create_case(client, "Case A")
     case_b = _create_case(client, "Case B")
-    _upload(client, case_a["id"], filename="video_a.mp4")
-    _upload(client, case_b["id"], filename="video_b.mp4")
+    _upload(client, case_a["id"], filename="video_a.mp4", data=read_video_a())
+    _upload(client, case_b["id"], filename="video_b.mp4", data=read_video_b())
 
     assets_a = client.get(f"/api/cases/{case_a['id']}/assets").json()
     assets_b = client.get(f"/api/cases/{case_b['id']}/assets").json()
@@ -69,6 +76,64 @@ def test_two_cases_asset_isolation(client):
     assert assets_a[0]["original_filename"] == "video_a.mp4"
     assert assets_b[0]["original_filename"] == "video_b.mp4"
 
+
+# ---------------------------------------------------------------------------
+# AT-3: Persist across requests
+# ---------------------------------------------------------------------------
+
+def test_upload_persists_across_requests(client):
+    """Uploaded asset must be retrievable in a subsequent request."""
+    case = _create_case(client)
+    upload_resp = _upload(client, case["id"])
+    asset_id = upload_resp.json()["asset"]["id"]
+    get_resp = client.get(f"/api/cases/{case['id']}/assets/{asset_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["id"] == asset_id
+    assert get_resp.json()["status"] == "ready"
+
+
+def test_list_assets_for_case(client):
+    case = _create_case(client)
+    _upload(client, case["id"], filename="a.mp4", data=read_video_a())
+    _upload(client, case["id"], filename="b.mp4", data=read_video_b())
+    resp = client.get(f"/api/cases/{case['id']}/assets")
+    assert resp.status_code == 200
+    names = [a["original_filename"] for a in resp.json()]
+    assert "a.mp4" in names
+    assert "b.mp4" in names
+
+
+# ---------------------------------------------------------------------------
+# AT-4: Media stream URL accessible (200 OK + correct content-type)
+# ---------------------------------------------------------------------------
+
+def test_media_stream_url_accessible(client):
+    """The stream_url returned must be accessible via GET and serve video/mp4."""
+    case = _create_case(client)
+    upload_resp = _upload(client, case["id"])
+    stream_url = upload_resp.json()["stream_url"]
+    media_resp = client.get(stream_url)
+    assert media_resp.status_code == 200
+    assert "video" in media_resp.headers.get("content-type", "")
+    assert media_resp.headers.get("accept-ranges", "").lower() == "bytes"
+
+
+def test_media_byte_range_request(client):
+    """HTTP byte-range request must return 206 Partial Content with Content-Range."""
+    case = _create_case(client)
+    upload_resp = _upload(client, case["id"])
+    stream_url = upload_resp.json()["stream_url"]
+    # Request first 1024 bytes
+    range_resp = client.get(stream_url, headers={"Range": "bytes=0-1023"})
+    assert range_resp.status_code == 206, f"Expected 206, got {range_resp.status_code}"
+    assert "content-range" in range_resp.headers, "Missing Content-Range header"
+    cr = range_resp.headers["content-range"]
+    assert cr.startswith("bytes 0-1023/"), f"Unexpected Content-Range: {cr}"
+
+
+# ---------------------------------------------------------------------------
+# AT-6: Error paths
+# ---------------------------------------------------------------------------
 
 def test_upload_to_nonexistent_case(client):
     fake_id = str(uuid.uuid4())
@@ -88,6 +153,7 @@ def test_upload_empty_file(client):
 
 
 def test_upload_unsupported_type(client):
+    """A file that is genuinely not a supported video type must return 415."""
     case = _create_case(client)
     resp = client.post(
         f"/api/cases/{case['id']}/assets",
@@ -97,22 +163,37 @@ def test_upload_unsupported_type(client):
     assert resp.json()["detail"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
 
 
-def test_upload_renamed_file_works(client):
-    """AT-7: renaming the file should not break upload — no hardcoded filenames."""
+def test_upload_fake_mp4_header_fails_validation(client):
+    """
+    A file with valid MP4 magic bytes but no real video data must still be accepted
+    for storage but marked as status=failed (magic bytes pass, FFprobe rejects).
+    """
     case = _create_case(client)
-    resp = _upload(client, case["id"], filename="appendectomy_sim_v2.mp4")
+    fake_data = make_fake_mp4_bytes(1024)
+    resp = _upload(client, case["id"], filename="fake.mp4", data=fake_data)
+    assert resp.status_code == 201
+    asset = resp.json()["asset"]
+    assert asset["status"] == "failed", f"Expected failed, got: {asset['status']}"
+    assert asset["error_message"] is not None
+    assert asset["duration_seconds"] is None
+
+
+# ---------------------------------------------------------------------------
+# AT-7: No hardcoded filenames
+# ---------------------------------------------------------------------------
+
+def test_upload_renamed_file_works(client):
+    """Renaming the file must not break upload — no hardcoded filenames."""
+    case = _create_case(client)
+    resp = _upload(client, case["id"], filename="appendectomy_sim_v2.mp4", data=read_video_a())
     assert resp.status_code == 201
     assert resp.json()["asset"]["original_filename"] == "appendectomy_sim_v2.mp4"
+    assert resp.json()["asset"]["status"] == "ready"
 
 
-def test_media_stream_url_accessible(client):
-    """AT-4: the stream_url returned should be accessible via GET."""
-    case = _create_case(client)
-    upload_resp = _upload(client, case["id"])
-    stream_url = upload_resp.json()["stream_url"]
-    media_resp = client.get(stream_url)
-    assert media_resp.status_code == 200
-
+# ---------------------------------------------------------------------------
+# Delete asset
+# ---------------------------------------------------------------------------
 
 def test_delete_asset(client):
     case = _create_case(client)
@@ -121,3 +202,34 @@ def test_delete_asset(client):
     assert del_resp.status_code == 204
     get_resp = client.get(f"/api/cases/{case['id']}/assets/{asset_id}")
     assert get_resp.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Missing file on disk — stream URL returns 404 not a crash
+# ---------------------------------------------------------------------------
+
+def test_stream_url_for_missing_file_returns_404(client, tmp_path):
+    """
+    If a file is deleted from disk after upload, the /media/ endpoint
+    must return 404 rather than crashing.
+    """
+    case = _create_case(client)
+    upload_resp = _upload(client, case["id"])
+    stream_url = upload_resp.json()["stream_url"]
+
+    # Confirm it works first
+    assert client.get(stream_url).status_code == 200
+
+    # Delete the actual file from disk
+    from app.config import get_settings
+    settings = get_settings()
+    from pathlib import Path
+    # Find the file by scanning the case media directory
+    media_dir = Path(settings.media_local_dir) / case["id"]
+    for f in media_dir.iterdir():
+        f.unlink()
+
+    # Now the stream URL must return 404
+    missing_resp = client.get(stream_url)
+    assert missing_resp.status_code == 404
+    assert missing_resp.json()["detail"]["code"] == "NOT_FOUND"

@@ -22,12 +22,17 @@ interface UploadZoneProps {
 }
 
 /**
- * Upload zone — inspired by Cult UI Halo Dropzone.
- * Handles drag-drop and click-to-browse, type validation,
- * real XHR progress, retry, and error display.
+ * Upload zone — custom-built upload component.
  *
- * Blueprint reference: docs/design/COMPONENT_SELECTION_AND_SCREEN_BLUEPRINT.md
- * Component: Cult UI Halo Dropzone — adapted for Vite (no next/image)
+ * Design reference: docs/design/COMPONENT_SELECTION_AND_SCREEN_BLUEPRINT.md
+ * The Component Blueprint identifies Cult UI Halo Dropzone as the target
+ * component for the upload surface. This implementation fulfils the same
+ * UX behaviour (drag-drop, type validation, real XHR progress, retry, error
+ * states) as a native Vite-compatible component while the Cult UI integration
+ * is evaluated under the design workstream (Issue #13).
+ *
+ * When the Cult UI Halo Dropzone integration is confirmed, this component
+ * will be replaced or wrapped accordingly.
  */
 export function UploadZone({ caseId, onSuccess, className }: UploadZoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);

@@ -3,10 +3,20 @@ import { Link } from "react-router-dom";
 export function LandingPage() {
   return (
     <div
-      className="flex flex-col items-center justify-center min-h-[calc(100vh-3rem)] px-6 text-center"
-      style={{ background: "var(--color-canvas)" }}
+      className="flex flex-col justify-center min-h-[calc(100vh-3rem)] text-center"
+      style={{ background: "var(--color-canvas)", overflowX: "hidden" }}
     >
-      <div className="max-w-2xl mx-auto">
+      {/* Inner container: bounded, centered, padding prevents edge-to-edge text */}
+      <div
+        style={{
+          width: "100%",
+          maxWidth: "640px",
+          margin: "0 auto",
+          padding: "2rem 1.5rem",
+          boxSizing: "border-box",
+          overflow: "hidden",
+        }}
+      >
         {/* Wordmark */}
         <p
           className="text-xs tracking-widest mb-8 opacity-50"
@@ -21,17 +31,22 @@ export function LandingPage() {
           style={{
             fontFamily: "var(--font-display)",
             fontStyle: "italic",
-            fontSize: "clamp(2.5rem, 6vw, 5rem)",
+            fontSize: "clamp(1.5rem, 5vw, 4.5rem)",
             color: "var(--color-ink)",
             letterSpacing: "-0.02em",
+            overflowWrap: "break-word",
+            wordBreak: "break-word",
           }}
         >
-          The operating room's second sight.
+          The operating room's<br />second sight.
         </h1>
 
         <p
-          className="text-base leading-relaxed mb-10 mx-auto"
-          style={{ color: "var(--color-ink-secondary)", maxWidth: "520px" }}
+          className="leading-relaxed mb-10"
+          style={{
+            color: "var(--color-ink-secondary)",
+            fontSize: "clamp(0.875rem, 2.5vw, 1rem)",
+          }}
         >
           An intelligence layer that understands procedural context, connects
           critical moments to their evidence, and puts relevant reference anatomy
@@ -39,10 +54,13 @@ export function LandingPage() {
         </p>
 
         {/* CTA */}
-        <div className="flex gap-3 justify-center flex-wrap">
+        <div
+          className="flex gap-3 justify-center"
+          style={{ flexWrap: "wrap" }}
+        >
           <Link
             to="/cases"
-            className="inline-block px-6 py-3 rounded-lg text-sm font-medium transition-colors"
+            className="px-5 py-2.5 rounded-lg text-sm font-medium"
             style={{
               background: "var(--color-ink)",
               color: "var(--color-canvas)",
@@ -53,7 +71,7 @@ export function LandingPage() {
           </Link>
           <Link
             to="/cases/new"
-            className="inline-block px-6 py-3 rounded-lg text-sm font-medium transition-colors"
+            className="px-5 py-2.5 rounded-lg text-sm font-medium"
             style={{
               background: "var(--color-surface)",
               color: "var(--color-ink)",
@@ -78,12 +96,18 @@ export function LandingPage() {
           ))}
         </div>
 
-        {/* Simulation notice */}
+        {/* Simulation + security boundary notice */}
         <p
           className="mt-8 text-xs opacity-30"
           style={{ fontFamily: "var(--font-mono)", color: "var(--color-ink)" }}
         >
           SIMULATION — development prototype — not for clinical use
+        </p>
+        <p
+          className="mt-2 text-xs opacity-20"
+          style={{ fontFamily: "var(--font-mono)", color: "var(--color-ink)" }}
+        >
+          No authentication. Local development only. Do not upload real patient data.
         </p>
       </div>
     </div>

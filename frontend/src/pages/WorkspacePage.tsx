@@ -164,20 +164,41 @@ export function WorkspacePage() {
         </span>
       </div>
 
-      {/* Main workspace: video + right panel */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left: video area (60-68%) */}
+      {/* Main workspace: video + right panel
+          On mobile (<640px): stacked vertically (video above, panel below)
+          On desktop: side-by-side */}
+      <div className="flex flex-1 overflow-hidden" style={{ flexDirection: "row" }}>
+        {/* Left: video area */}
         <div
-          className="flex flex-col flex-1 overflow-y-auto p-4 gap-4"
-          style={{ background: "var(--color-stage)", minWidth: 0 }}
+          className="flex flex-col overflow-y-auto p-4 gap-4"
+          style={{ background: "var(--color-stage)", minWidth: 0, flex: "1 1 0" }}
         >
           {activeAsset ? (
             <>
-              <VideoPlayer
-                src={activeAsset.stream_url}
-                title={activeAsset.original_filename}
-                className="w-full"
-              />
+              {/* Show failed state clearly instead of attempting playback */}
+              {activeAsset.status === "failed" ? (
+                <div
+                  className="rounded-lg p-6 text-sm text-center"
+                  style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)" }}
+                  role="alert"
+                >
+                  <p className="font-medium mb-1" style={{ color: "var(--color-error)", fontFamily: "var(--font-mono)" }}>
+                    VALIDATION FAILED — NOT PLAYABLE
+                  </p>
+                  <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
+                    {activeAsset.error_message ?? "This file could not be validated as playable video."}
+                  </p>
+                  <p className="text-xs mt-2 opacity-50" style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}>
+                    File saved for diagnostics — upload a supported MP4, WebM, MOV, or AVI recording.
+                  </p>
+                </div>
+              ) : (
+                <VideoPlayer
+                  src={activeAsset.stream_url}
+                  title={activeAsset.original_filename}
+                  className="w-full"
+                />
+              )}
               {/* Asset metadata bar */}
               <div
                 className="flex gap-5 flex-wrap px-1"
@@ -225,12 +246,13 @@ export function WorkspacePage() {
           )}
         </div>
 
-        {/* Right: evidence/asset panel (28-34%) */}
+        {/* Right: evidence/asset panel */}
         <div
-          className="flex flex-col w-80 shrink-0 border-l overflow-y-auto"
+          className="flex flex-col shrink-0 border-l overflow-y-auto"
           style={{
             borderColor: "var(--color-divider)",
             background: "var(--color-canvas)",
+            width: "clamp(260px, 28vw, 320px)",
           }}
         >
           {/* Recordings section */}

@@ -2,6 +2,11 @@ from __future__ import annotations
 
 """
 Sutryn FastAPI application entry point.
+
+SIMULATION-ONLY SECURITY BOUNDARY:
+  Media URLs (/media/…) have NO user authentication or authorization.
+  This server is for local simulation development only.
+  Real patient data must NEVER be uploaded or served without access controls.
 """
 
 from contextlib import asynccontextmanager
@@ -10,7 +15,6 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 
 from app.api.cases import router as cases_router
 from app.api.health import router as health_router
@@ -53,17 +57,23 @@ def create_app() -> FastAPI:
     app.include_router(cases_router, prefix="/api")
     app.include_router(upload_router, prefix="/api")
 
-    # Media streaming: serve stored video files via range-request capable endpoint
+    # Media streaming: serve stored video files via range-request capable endpoint.
+    # Starlette's FileResponse natively handles:
+    #   - Accept-Ranges: bytes header
+    #   - Byte-range requests (206 Partial Content with Content-Range)
+    #   - ETag / Last-Modified caching headers
+    #
+    # SIMULATION-ONLY: No user authentication. Do not use with real patient data.
     @app.get("/media/{case_id}/{filename}")
     async def serve_media(case_id: str, filename: str):
         """
-        Serve stored media files. Supports range requests via FileResponse
-        (FastAPI / Starlette handles Content-Range automatically).
+        Serve stored simulation media files.
+
+        Supports HTTP range requests (206 Partial Content) for video seeking.
+        No authentication — simulation/development environment only.
         """
         relative = f"{case_id}/{filename}"
         abs_path = get_absolute_path(relative)
-        if not abs_path.exists() or not abs_path.is_file():
-            raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Media file not found"})
 
         # Security: resolve path and ensure it stays inside media root
         from app.services.storage import _media_root as get_media_root
@@ -72,9 +82,32 @@ def create_app() -> FastAPI:
             resolved = abs_path.resolve()
             resolved.relative_to(media_root)
         except ValueError:
-            raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "Access denied"})
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "FORBIDDEN", "message": "Access denied"},
+            )
 
-        return FileResponse(str(abs_path), media_type=None)
+        if not resolved.exists() or not resolved.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "NOT_FOUND", "message": "Media file not found"},
+            )
+
+        # Determine content type from extension
+        suffix = resolved.suffix.lower()
+        mime_map = {
+            ".mp4": "video/mp4",
+            ".webm": "video/webm",
+            ".mov": "video/quicktime",
+            ".avi": "video/x-msvideo",
+        }
+        content_type = mime_map.get(suffix, "application/octet-stream")
+
+        return FileResponse(
+            str(resolved),
+            media_type=content_type,
+            headers={"Accept-Ranges": "bytes"},
+        )
 
     return app
 
