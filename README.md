@@ -26,6 +26,12 @@ Our first milestone will demonstrate these capabilities using **simulated or app
 
 **Contest urgency:** the public event page says **December 10, 2026 at 5 PM Eastern**, while its linked official rules still say **December 2, 2026 at 5 PM Eastern**. Get written clarification; plan conservatively for Dec 2. Bob remains the primary coding tool; planning commits here do not satisfy that requirement.
 
+## UI component selection and implementation gates
+
+**New source-backed UI requirement (Nov 30, 2026):** [Component Selection & Screen Blueprint](docs/design/COMPONENT_SELECTION_AND_SCREEN_BLUEPRINT.md) maps **real** Cult UI, React Bits, and Skiper components to Sutryn's screens and describes why the surgical video/timeline/3D anatomy must be custom. The original [Mosaic Creative Brief](docs/design/MOSAIC_CREATIVE_BRIEF.md) defines the storytelling direction but does **not** authorize Bob to improvise generic UI or assume a beige palette is approved. All UI issues #4, #5, #9, #13, #14, #15, #16 now have screen/component-specific acceptance gates.
+
+**Policy:** no UI implementation based solely on "make it premium" or "use these four libraries." Bob must open each selected component's documentation, verify version/free-Pro/CLI/props, adopt/adapt/reject explicitly, then provide actual 1440px/390px browser captures and interaction tests. App UI remains video-first, with real backend state and no research-paper layouts. Awwwards is an inspiration source, not a component registry.
+
 ## Start here
 
 **[Engineering roadmap and project entry gate → Issue #1](https://github.com/CosmasMandikonza/Sutryn/issues/1)**
