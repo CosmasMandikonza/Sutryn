@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    /* Provisional neutral tokens — palette finalization tracked in Issue #13 */
+    --color-canvas: #f4f4f5;      /* neutral warm light */
+    --color-stage: #18181b;       /* dark video theater */
+    --color-ink: #18181b;
+    --color-ink-secondary: #52525b;
+    --color-ink-muted: #a1a1aa;
+    --color-divider: #e4e4e7;
+    --color-surface: #ffffff;
+    --color-accent: #3b82f6;      /* provisional — will adopt Sutryn teal after #13 */
+    --color-accent-hover: #2563eb;
+    --color-error: #ef4444;
+    --color-warning: #f59e0b;
+    --color-success: #10b981;
+
+    /* Typography */
+    --font-display: "Instrument Serif", Georgia, serif;
+    --font-ui: "Inter Tight", "Inter", system-ui, -apple-system, sans-serif;
+    --font-mono: ui-monospace, "Cascadia Code", "Fira Mono", monospace;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    font-family: var(--font-ui);
+    color: var(--color-ink);
+    background: var(--color-canvas);
+    -webkit-font-smoothing: antialiased;
+    margin: 0;
+  }
+
+  body {
+    min-height: 100vh;
+  }
+
+  /* Only animate for users who have not opted out */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
