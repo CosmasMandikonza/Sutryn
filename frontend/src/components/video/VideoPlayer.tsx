@@ -11,6 +11,7 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({ src, title, className, seekTarget }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const pendingSeekRef = useRef<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -29,13 +30,18 @@ export function VideoPlayer({ src, title, className, seekTarget }: VideoPlayerPr
   useEffect(() => {
     if (!seekTarget) return;
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || v.readyState < 1) {
+      // Defer seek until metadata loads (essential when a citation switches to another recording)
+      pendingSeekRef.current = Math.max(0, seekTarget.timeSeconds);
+      return;
+    }
     const clamped =
       isFinite(v.duration) && v.duration > 0
         ? Math.min(Math.max(0, seekTarget.timeSeconds), v.duration)
         : Math.max(0, seekTarget.timeSeconds);
     v.currentTime = clamped;
     setCurrentTime(clamped);
+    pendingSeekRef.current = null;
   }, [seekTarget]);
 
   function formatTime(seconds: number): string {
@@ -94,7 +100,17 @@ export function VideoPlayer({ src, title, className, seekTarget }: VideoPlayerPr
           className={clsx("w-full h-full object-contain", loading && "opacity-0")}
           preload="metadata"
           onLoadedMetadata={(e) => {
-            setDuration((e.target as HTMLVideoElement).duration);
+            const v = e.target as HTMLVideoElement;
+            setDuration(v.duration);
+            if (pendingSeekRef.current !== null) {
+              const clamped =
+                isFinite(v.duration) && v.duration > 0
+                  ? Math.min(Math.max(0, pendingSeekRef.current), v.duration)
+                  : Math.max(0, pendingSeekRef.current);
+              v.currentTime = clamped;
+              setCurrentTime(clamped);
+              pendingSeekRef.current = null;
+            }
             setLoading(false);
           }}
           onTimeUpdate={(e) => setCurrentTime((e.target as HTMLVideoElement).currentTime)}

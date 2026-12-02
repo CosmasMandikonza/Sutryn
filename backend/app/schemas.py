@@ -134,6 +134,65 @@ class MediaObservationRead(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Case-Scoped Memory Engine schemas (Issue #7 / SUT-06)
+# ---------------------------------------------------------------------------
+
+
+class MemorySearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=400)
+    mode: str = Field(default="multimodal", pattern="^(spoken|visual|multimodal)$")
+    limit: int = Field(default=10, ge=1, le=50)
+    provider: Optional[str] = Field(default=None, pattern="^(local|videodb)$")
+
+
+class MemoryIndexRequest(BaseModel):
+    asset_id: Optional[UUID] = None
+    provider: Optional[str] = Field(default=None, pattern="^(local|videodb)$")
+
+
+class MemoryCitationRead(BaseModel):
+    case_id: UUID
+    source_asset_id: UUID
+    start_ms: int
+    end_ms: int
+    excerpt_text: str
+    modality: str
+    extraction_source: str
+    provider: str
+    model_metadata: str
+    model_generated: bool
+    uncertainty_note: Optional[str] = None
+    artifact_url: Optional[str] = None
+    recording_filename: Optional[str] = None
+    relevance_score: Optional[float] = None
+    relevance_is_not_truth: bool = True
+
+
+class MemorySearchResponse(BaseModel):
+    case_id: UUID
+    query: str
+    mode: str
+    status: str
+    provider: str
+    hits: list[MemoryCitationRead]
+    message: str
+
+
+class MemoryIndexStatusRead(BaseModel):
+    case_id: UUID
+    state: str
+    provider: str
+    enabled_modalities: list[str]
+    indexed_asset_ids: list[UUID]
+    indexed_document_count: int
+    ai_observations_count: int
+    deterministic_events_count: int
+    videodb_configured: bool
+    gemini_configured: bool
+    message: str
+
+
+# ---------------------------------------------------------------------------
 # Error schema
 # ---------------------------------------------------------------------------
 

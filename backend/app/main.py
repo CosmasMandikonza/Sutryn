@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 
 from app.api.cases import router as cases_router
 from app.api.health import router as health_router
+from app.api.memory import router as memory_router
 from app.api.processing import router as processing_router
 from app.api.upload import router as upload_router
 from app.config import get_settings
@@ -58,6 +59,7 @@ def create_app() -> FastAPI:
     app.include_router(cases_router, prefix="/api")
     app.include_router(upload_router, prefix="/api")
     app.include_router(processing_router, prefix="/api")
+    app.include_router(memory_router, prefix="/api")
 
     # Media streaming: serve stored video files and derived preprocessing artifacts
     # (extracted JPEG frames, PCM WAV audio) via range-request capable endpoint.

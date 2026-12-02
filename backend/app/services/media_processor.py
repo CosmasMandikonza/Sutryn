@@ -22,6 +22,7 @@ Pipeline stages (all persisted to SQLite on ProcessingJob + MediaObservation):
 
 import json
 import math
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ from sqlmodel import Session
 
 from app.models import MediaObservation, ProcessingJob, VideoAsset
 from app.services.media_validator import MediaValidationError, validate_media_file
+from app.services.memory_engine import LocalSQLiteFTSMemoryEngine
 from app.services.providers import (
     FrameEnvelope,
     FrameFanoutDispatcher,
@@ -121,6 +123,58 @@ def _extract_single_frame(
         timeout=30,
     )
     return proc.returncode == 0 and dest_path.is_file() and dest_path.stat().st_size > 0
+
+
+_PTS_TIME_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+_MEAN_LUMA_RE = re.compile(r"mean:\[(\d+)")
+
+
+def _detect_scene_transitions(
+    ffmpeg: str,
+    source_path: Path,
+    threshold: float = 0.30,
+    max_events: int = 24,
+) -> list[tuple[int, int | None]]:
+    """
+    Detect real visual scene transitions directly from decoded video pixels via
+    FFmpeg's `select='gt(scene,<threshold>)',showinfo` filter.
+
+    Returns list of `(source_media_time_ms, mean_luma_y)` tuples sorted by time.
+    Purely pixel-derived — never uses filenames or hardcoded timestamps.
+    """
+    proc = subprocess.run(
+        [
+            ffmpeg,
+            "-i",
+            str(source_path),
+            "-vf",
+            f"select='gt(scene,{threshold})',showinfo",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    events: list[tuple[int, int | None]] = []
+    seen_ms: set[int] = set()
+    for line in proc.stderr.splitlines():
+        if "pts_time:" not in line:
+            continue
+        m_pts = _PTS_TIME_RE.search(line)
+        if not m_pts:
+            continue
+        ts_ms = int(round(float(m_pts.group(1)) * 1000))
+        if ts_ms in seen_ms:
+            continue
+        seen_ms.add(ts_ms)
+        m_luma = _MEAN_LUMA_RE.search(line)
+        mean_y = int(m_luma.group(1)) if m_luma else None
+        events.append((ts_ms, mean_y))
+        if len(events) >= max_events:
+            break
+    return sorted(events, key=lambda item: item[0])
 
 
 def _extract_audio_wav(
@@ -331,6 +385,49 @@ def run_processing_job(
                 session.commit()
                 return
 
+            # Stage 2b: Deterministic pixel scene-transition detection (content-derived)
+            scene_events = _detect_scene_transitions(ffmpeg, source_path)
+            for s_idx, (s_ms, mean_y) in enumerate(scene_events):
+                scene_fname = f"scene_{s_idx:03d}_{s_ms}ms.jpg"
+                scene_jpg = out_dir / scene_fname
+                scene_rel: str | None = None
+                if _extract_single_frame(ffmpeg, source_path, s_ms, scene_jpg):
+                    scene_rel = f"derived/{job.case_id}/{job.asset_id}/{job.id}/{scene_fname}"
+                if mean_y is not None:
+                    luma_band = "bright high-luminance" if mean_y >= 150 else ("dark low-luminance" if mean_y <= 80 else "mid-luminance")
+                    luma_note = f"into a {luma_band} visual field (measured mean luma Y={mean_y})"
+                else:
+                    luma_note = "(pixel luminance change)"
+                session.add(
+                    MediaObservation(
+                        case_id=job.case_id,
+                        asset_id=job.asset_id,
+                        job_id=job.id,
+                        modality="scene_event",
+                        source_media_time_ms=s_ms,
+                        end_media_time_ms=min(duration_ms, s_ms + step_ms),
+                        received_at=_now(),
+                        frame_index=s_idx,
+                        artifact_relative_path=scene_rel,
+                        width=media_info.width,
+                        height=media_info.height,
+                        provider="ffmpeg_scene_detector",
+                        summary=(
+                            f"Visual scene transition detected at {_format_ms(s_ms)} {luma_note}. "
+                            "Deterministic FFmpeg pixel-change event (not clinical interpretation)."
+                        ),
+                        metadata_json=json.dumps(
+                            {
+                                "scene_threshold": 0.30,
+                                "mean_luma_y": mean_y,
+                                "model_generated": False,
+                                "uncertainty_note": "Pixel-level visual transition only; does not identify clinical phase.",
+                            }
+                        ),
+                    )
+                )
+            session.commit()
+
             # Stage 3: Audio detection & extraction (never fabricate transcripts)
             job.current_step = "extracting_audio"
             job.progress_percent = 75
@@ -421,7 +518,9 @@ def run_processing_job(
             job.ai_inference_message = inference_result.message
 
             # Only persist AI observations if a real provider actually returned them
+            frame_by_ts = {env.source_media_time_ms: env for env in extracted_envelopes}
             for ai_obs in inference_result.observations:
+                matched_env = frame_by_ts.get(ai_obs.source_media_time_ms)
                 session.add(
                     MediaObservation(
                         case_id=job.case_id,
@@ -431,11 +530,18 @@ def run_processing_job(
                         source_media_time_ms=ai_obs.source_media_time_ms,
                         end_media_time_ms=ai_obs.end_media_time_ms,
                         received_at=_now(),
-                        provider=ai_obs.model_name or inference_result.provider,
+                        artifact_relative_path=matched_env.artifact_relative_path if matched_env else None,
+                        width=matched_env.width if matched_env else media_info.width,
+                        height=matched_env.height if matched_env else media_info.height,
+                        provider=inference_result.provider,
                         summary=ai_obs.summary,
                         metadata_json=json.dumps(
                             {
+                                "model": ai_obs.model_name or inference_result.model_name or inference_result.provider,
+                                "model_generated": True,
+                                "uncertainty_note": ai_obs.uncertainty_note,
                                 "confidence_note": ai_obs.confidence_note,
+                                "relevance_is_not_truth": True,
                                 "fanout_stats": dispatcher.stats(),
                             }
                         ),
@@ -449,6 +555,9 @@ def run_processing_job(
             job.updated_at = _now()
             session.add(job)
             session.commit()
+
+            # Stage 5: Update case-scoped SQLite FTS5 evidence index for this asset
+            LocalSQLiteFTSMemoryEngine(session).index(job.case_id, job.asset_id)
 
         except Exception as exc:
             job.status = "failed"

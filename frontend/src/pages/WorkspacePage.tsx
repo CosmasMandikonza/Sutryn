@@ -5,6 +5,7 @@ import { casesApi, assetsApi } from "../lib/api";
 import { VideoPlayer } from "../components/video/VideoPlayer";
 import { UploadZone } from "../components/video/UploadZone";
 import { ProcessingPanel } from "../components/video/ProcessingPanel";
+import { MemorySearchPanel } from "../components/video/MemorySearchPanel";
 
 type LoadState = "loading" | "not_found" | "error" | "ready";
 
@@ -64,6 +65,7 @@ export function WorkspacePage() {
   const [assets, setAssets] = useState<VideoAsset[]>([]);
   const [activeAsset, setActiveAsset] = useState<VideoAsset | null>(null);
   const [seekTarget, setSeekTarget] = useState<{ timeSeconds: number; seq: number } | null>(null);
+  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0);
 
   const refreshAssets = useCallback(async () => {
     if (!caseId) return;
@@ -71,6 +73,7 @@ export function WorkspacePage() {
       const updated = await assetsApi.list(caseId);
       setAssets(updated);
       setActiveAsset((prev) => (prev ? updated.find((a) => a.id === prev.id) ?? prev : updated[0] ?? null));
+      setMemoryRefreshKey((k) => k + 1);
     } catch {
       /* keep current UI state on transient refresh failure */
     }
@@ -81,6 +84,14 @@ export function WorkspacePage() {
       timeSeconds: sourceTimeMs / 1000,
       seq: (prev?.seq ?? 0) + 1,
     }));
+  }
+
+  function handleSelectCitation(sourceAssetId: string, startMs: number) {
+    const targetAsset = assets.find((a) => a.id === sourceAssetId);
+    if (targetAsset && targetAsset.id !== activeAsset?.id) {
+      setActiveAsset(targetAsset);
+    }
+    handleSeekMs(startMs);
   }
 
   async function load() {
@@ -300,14 +311,21 @@ export function WorkspacePage() {
           )}
         </div>
 
-        {/* Right (desktop) / Bottom (mobile): recordings & upload panel */}
+        {/* Right (desktop) / Bottom (mobile): case evidence search, recordings & upload panel */}
         <div
-          className="flex flex-col w-full md:w-[clamp(260px,28vw,320px)] md:shrink-0 border-t md:border-t-0 md:border-l md:overflow-y-auto min-w-0"
+          className="flex flex-col w-full md:w-[clamp(280px,30vw,360px)] md:shrink-0 border-t md:border-t-0 md:border-l md:overflow-y-auto min-w-0"
           style={{
             borderColor: "var(--color-divider)",
             background: "var(--color-canvas)",
           }}
         >
+          {/* Case-scoped evidence search (Issue #7) */}
+          <MemorySearchPanel
+            caseId={caseId!}
+            refreshKey={memoryRefreshKey}
+            onSelectCitation={handleSelectCitation}
+          />
+
           {/* Recordings section */}
           <div className="px-4 pt-5 pb-3 border-b" style={{ borderColor: "var(--color-divider)" }}>
             <p

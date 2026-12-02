@@ -2,17 +2,26 @@ from __future__ import annotations
 
 """
 Provider-neutral multimodal inference interface and single-producer fanout dispatcher
-(Issue #6 / SUT-05).
+(Issues #6 & #7).
 
 Design goals:
   1. Fix ORION's duplicate frame-submission bug: a single producer emits each
      sampled FrameEnvelope once; FrameFanoutDispatcher guarantees any given sink
      receives at most one delivery per (asset_id, source_media_time_ms) tick.
-  2. Separate deterministic FFmpeg media preprocessing from AI provider inference:
-     when GEMINI_API_KEY is absent, GeminiMultimodalProvider reports
-     `not_configured` without fabricating clinical observations or phases.
+  2. Integrate Gemini via the current official `google-genai` SDK
+     (`from google import genai; from google.genai import types`) using extracted
+     source JPEG frames and exact `source_media_time_ms` timestamps.
+  3. Preserve strict clinical truthfulness:
+       - If GEMINI_API_KEY is absent -> returns `not_configured` (zero observations).
+       - If `google-genai` is not installed -> returns `unavailable` with install hint.
+       - If an API call fails/times out -> retries with bounded backoff, then returns
+         `failed` / `unavailable` with error detail and zero fabricated findings.
+       - Every real model observation records provider, model, source timestamp,
+         `model_generated=True`, and an explicit uncertainty note.
 """
 
+import json
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,6 +29,7 @@ from typing import Callable, Literal
 from uuid import UUID
 
 from app.config import get_settings
+from app.services.storage import get_absolute_path
 
 
 @dataclass(frozen=True)
@@ -40,13 +50,14 @@ class FrameEnvelope:
 
 @dataclass
 class InferenceObservation:
-    """Observation produced by a real multimodal AI provider."""
+    """Observation produced by a real multimodal AI provider (stored separate from FFmpeg metadata)."""
 
     source_media_time_ms: int
     end_media_time_ms: int
     summary: str
     modality: Literal["ai_observation", "transcript_segment"] = "ai_observation"
     model_name: str = ""
+    uncertainty_note: str = "Model-generated visual description; verify against source footage."
     confidence_note: str = "model_relevance_is_not_clinical_truth"
 
 
@@ -57,6 +68,7 @@ class InferenceResult:
     provider: str
     status: Literal["completed", "not_configured", "unavailable", "failed", "skipped"]
     message: str
+    model_name: str | None = None
     observations: list[InferenceObservation] = field(default_factory=list)
 
 
@@ -78,13 +90,28 @@ class MultimodalInferenceProvider(ABC):
     ) -> InferenceResult: ...
 
 
+_GROUNDED_FRAME_PROMPT = (
+    "You are analyzing a single still frame extracted from a surgical training or simulation video. "
+    "Describe ONLY what is directly visible in this image. "
+    "Do NOT invent diagnoses, unseen anatomical structures, clinical safety clearance, or procedural phases "
+    "that are not explicitly visible in the frame. "
+    "Return strict JSON with keys: "
+    '{"description": string (1-2 factual sentences of what is visible), '
+    '"uncertainty_note": string (explicit statement of what cannot be confirmed from a single still frame)}.'
+)
+
+
 class GeminiMultimodalProvider(MultimodalInferenceProvider):
     """
-    Gemini multimodal adapter.
+    Official `google-genai` SDK multimodal adapter.
 
     Reports `not_configured` whenever GEMINI_API_KEY is absent.
-    Never fabricates surgical phases, anatomy labels, or diagnostic findings.
+    Never fabricates surgical phases, anatomy visibility, transcripts, or diagnoses.
     """
+
+    def __init__(self, max_frames_per_job: int = 12, max_retries: int = 2) -> None:
+        self._max_frames_per_job = max_frames_per_job
+        self._max_retries = max_retries
 
     @property
     def name(self) -> str:
@@ -99,37 +126,121 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
         audio_relative_path: str | None = None,
     ) -> InferenceResult:
         settings = get_settings()
-        if not settings.gemini_api_key.strip():
+        api_key = settings.gemini_api_key.strip()
+        model_name = settings.gemini_model
+
+        if not api_key:
             return InferenceResult(
                 provider=self.name,
+                model_name=model_name,
                 status="not_configured",
                 message=(
-                    "GEMINI_API_KEY is not configured. Deterministic FFmpeg frame and audio "
-                    "preprocessing completed, but AI multimodal inference did not run."
+                    "GEMINI_API_KEY is not configured. Deterministic FFmpeg preprocessing completed, "
+                    "but multimodal AI inference did not run."
                 ),
             )
 
-        # Credentials present, but live SDK execution requires explicit integration setup
-        # and verified runtime testing. Never return fabricated clinical text.
         try:
-            import google.genai  # type: ignore[import-not-found]  # noqa: F401
+            from google import genai  # type: ignore[import-not-found]
+            from google.genai import types  # type: ignore[import-not-found]
         except ImportError:
             return InferenceResult(
                 provider=self.name,
+                model_name=model_name,
                 status="unavailable",
                 message=(
-                    "GEMINI_API_KEY is set, but the `google-genai` SDK is not installed in "
-                    "this backend environment. Install `google-genai` to enable live Gemini inference."
+                    "GEMINI_API_KEY is set, but the official `google-genai` SDK is not installed. "
+                    "Run `pip install google-genai` to enable live Gemini multimodal inference."
                 ),
             )
 
+        if not frames:
+            return InferenceResult(
+                provider=self.name,
+                model_name=model_name,
+                status="skipped",
+                message="No extracted frames available for multimodal inference.",
+            )
+
+        client = genai.Client(api_key=api_key)
+        selected_frames = frames[: self._max_frames_per_job]
+        observations: list[InferenceObservation] = []
+        errors: list[str] = []
+
+        for frame in selected_frames:
+            img_path = get_absolute_path(frame.artifact_relative_path)
+            if not img_path.is_file():
+                continue
+            img_bytes = img_path.read_bytes()
+
+            raw_text: str | None = None
+            last_err: Exception | None = None
+            for attempt in range(self._max_retries + 1):
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=[
+                            types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
+                            _GROUNDED_FRAME_PROMPT,
+                        ],
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.1,
+                        ),
+                    )
+                    raw_text = (getattr(response, "text", None) or "").strip()
+                    last_err = None
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    if attempt < self._max_retries:
+                        time.sleep(0.5 * (2**attempt))
+
+            if last_err is not None or not raw_text:
+                errors.append(f"{frame.source_media_time_ms}ms: {last_err or 'empty response'}")
+                continue
+
+            description = raw_text
+            uncertainty = "Model-generated observation from a single still frame; verify against original footage."
+            try:
+                parsed = json.loads(raw_text)
+                if isinstance(parsed, dict):
+                    description = str(parsed.get("description") or raw_text).strip()
+                    if parsed.get("uncertainty_note"):
+                        uncertainty = str(parsed["uncertainty_note"]).strip()
+            except json.JSONDecodeError:
+                pass
+
+            observations.append(
+                InferenceObservation(
+                    source_media_time_ms=frame.source_media_time_ms,
+                    end_media_time_ms=frame.end_media_time_ms,
+                    summary=description,
+                    modality="ai_observation",
+                    model_name=model_name,
+                    uncertainty_note=uncertainty,
+                )
+            )
+
+        if not observations and errors:
+            return InferenceResult(
+                provider=self.name,
+                model_name=model_name,
+                status="failed",
+                message=f"Gemini inference failed across {len(errors)} frame(s): {errors[0]}",
+                observations=[],
+            )
+
+        suffix = f" ({len(errors)} frame(s) failed)" if errors else ""
         return InferenceResult(
             provider=self.name,
-            status="unavailable",
+            model_name=model_name,
+            status="completed",
             message=(
-                f"Live Gemini inference ({settings.gemini_model}) requires an integration-tested "
-                "prompt/schema invocation; no observations were fabricated."
+                f"Gemini ({model_name}) generated {len(observations)} source-timed visual "
+                f"observation(s) from {len(selected_frames)} sampled frame(s){suffix}."
             ),
+            observations=observations,
         )
 
 

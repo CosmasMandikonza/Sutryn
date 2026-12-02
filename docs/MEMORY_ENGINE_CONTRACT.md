@@ -1,6 +1,6 @@
-# Sutryn Memory Engine Contract (Issue #7 / SUT-06)
+# Sutryn Memory Engine Contract & Implementation (Issue #7 / SUT-06)
 
-**Status:** Contract defined in `backend/app/services/memory_engine.py`. Active indexing/search adapters are **not yet implemented** (default runtime returns `status: "not_configured"`, `hits: []` — never fabricated search results).
+**Status:** Implemented in `backend/app/services/memory_engine.py` and `backend/app/api/memory.py` with active **SQLite FTS5 local retrieval** (`LocalSQLiteFTSMemoryEngine`), case-isolated **VideoDB adapter** (`VideoDBMemoryEngine`), and **Gemini multimodal adapter** (`GeminiMultimodalProvider` using official `google-genai` SDK). Without `GEMINI_API_KEY` / `VIDEODB_API_KEY`, the local FTS5 engine indexes genuine FFmpeg pixel-derived scene transitions and audio checks while truthfully reporting AI/VideoDB as unconfigured — never fabricating search results or clinical findings.
 
 ## End-to-End Target Workflow
 
