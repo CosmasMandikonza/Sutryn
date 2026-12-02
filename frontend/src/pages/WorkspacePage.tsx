@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
 import type { Case, VideoAsset } from "../lib/types";
 import { casesApi, assetsApi } from "../lib/api";
 import { VideoPlayer } from "../components/video/VideoPlayer";
 import { UploadZone } from "../components/video/UploadZone";
+import { ProcessingPanel } from "../components/video/ProcessingPanel";
 
 type LoadState = "loading" | "not_found" | "error" | "ready";
 
@@ -37,12 +38,16 @@ function analysisStatusBadge(status: VideoAsset["analysis_status"]): { label: st
   switch (status) {
     case "indexed":
       return { label: "INDEXED", color: "var(--color-success)" };
+    case "preprocessed_no_ai":
+      return { label: "PREPROCESSED · NO AI", color: "var(--color-warning)" };
     case "processing":
-      return { label: "INDEXING", color: "var(--color-accent)" };
+      return { label: "PROCESSING", color: "var(--color-accent)" };
     case "queued":
       return { label: "INDEX QUEUED", color: "var(--color-warning)" };
+    case "unsupported":
+      return { label: "UNSUPPORTED", color: "var(--color-error)" };
     case "failed":
-      return { label: "INDEX FAILED", color: "var(--color-error)" };
+      return { label: "FAILED", color: "var(--color-error)" };
     case "not_configured":
       return { label: "NOT CONFIGURED", color: "var(--color-ink-muted)" };
     case "not_indexed":
@@ -58,6 +63,25 @@ export function WorkspacePage() {
   const [caseData, setCaseData] = useState<Case | null>(null);
   const [assets, setAssets] = useState<VideoAsset[]>([]);
   const [activeAsset, setActiveAsset] = useState<VideoAsset | null>(null);
+  const [seekTarget, setSeekTarget] = useState<{ timeSeconds: number; seq: number } | null>(null);
+
+  const refreshAssets = useCallback(async () => {
+    if (!caseId) return;
+    try {
+      const updated = await assetsApi.list(caseId);
+      setAssets(updated);
+      setActiveAsset((prev) => (prev ? updated.find((a) => a.id === prev.id) ?? prev : updated[0] ?? null));
+    } catch {
+      /* keep current UI state on transient refresh failure */
+    }
+  }, [caseId]);
+
+  function handleSeekMs(sourceTimeMs: number) {
+    setSeekTarget((prev) => ({
+      timeSeconds: sourceTimeMs / 1000,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }
 
   async function load() {
     if (!caseId) return;
@@ -219,6 +243,7 @@ export function WorkspacePage() {
                 <VideoPlayer
                   src={activeAsset.stream_url}
                   title={activeAsset.original_filename}
+                  seekTarget={seekTarget}
                   className="w-full"
                 />
               )}
@@ -254,17 +279,13 @@ export function WorkspacePage() {
                 ))}
               </div>
 
-              {/* Future panels placeholder */}
-              <div
-                className="mt-2 rounded-lg px-4 py-4 text-xs text-center opacity-50"
-                style={{
-                  border: "1px dashed var(--color-divider)",
-                  color: "var(--color-ink-muted)",
-                  fontFamily: "var(--font-mono)",
-                }}
-              >
-                AI OBSERVATIONS &amp; INDEXING NOT STARTED — Sight, Memory &amp; Sentinel arrive in Issues #6–#10
-              </div>
+              {/* Multimodal preprocessing & source-timed frame strip (Issue #6) */}
+              <ProcessingPanel
+                caseId={caseId!}
+                asset={activeAsset}
+                onSeekMs={handleSeekMs}
+                onJobUpdated={refreshAssets}
+              />
             </>
           ) : (
             <div className="flex flex-col items-center justify-center flex-1 gap-3 py-16 text-center">

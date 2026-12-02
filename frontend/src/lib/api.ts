@@ -5,7 +5,7 @@
  * In production, set VITE_API_BASE if the backend is on a different origin.
  */
 
-import type { Case, UploadResponse, VideoAsset } from "./types";
+import type { Case, MediaObservation, ProcessingJob, UploadResponse, VideoAsset } from "./types";
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
@@ -128,4 +128,35 @@ export const assetsApi = {
 
   delete: (caseId: string, assetId: string): Promise<void> =>
     request(`/api/cases/${caseId}/assets/${assetId}`, { method: "DELETE", headers: {} }),
+};
+
+// ---------------------------------------------------------------------------
+// Multimodal Processing & Observations (Issue #6)
+// ---------------------------------------------------------------------------
+
+export const processingApi = {
+  start: (
+    caseId: string,
+    assetId: string,
+    options?: { sampling_fps?: number; max_frames?: number; force_reprocess?: boolean },
+  ): Promise<ProcessingJob> =>
+    request(`/api/cases/${caseId}/assets/${assetId}/process`, {
+      method: "POST",
+      body: JSON.stringify(options ?? {}),
+    }),
+
+  listJobs: (caseId: string, assetId: string): Promise<ProcessingJob[]> =>
+    request(`/api/cases/${caseId}/assets/${assetId}/jobs`),
+
+  getJob: (caseId: string, jobId: string): Promise<ProcessingJob> =>
+    request(`/api/cases/${caseId}/jobs/${jobId}`),
+
+  listObservations: (
+    caseId: string,
+    assetId: string,
+    modality?: MediaObservation["modality"],
+  ): Promise<MediaObservation[]> => {
+    const q = modality ? `?modality=${encodeURIComponent(modality)}` : "";
+    return request(`/api/cases/${caseId}/assets/${assetId}/observations${q}`);
+  },
 };

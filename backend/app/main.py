@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 
 from app.api.cases import router as cases_router
 from app.api.health import router as health_router
+from app.api.processing import router as processing_router
 from app.api.upload import router as upload_router
 from app.config import get_settings
 from app.db import create_db_and_tables
@@ -56,24 +57,25 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(cases_router, prefix="/api")
     app.include_router(upload_router, prefix="/api")
+    app.include_router(processing_router, prefix="/api")
 
-    # Media streaming: serve stored video files via range-request capable endpoint.
+    # Media streaming: serve stored video files and derived preprocessing artifacts
+    # (extracted JPEG frames, PCM WAV audio) via range-request capable endpoint.
     # Starlette's FileResponse natively handles:
     #   - Accept-Ranges: bytes header
     #   - Byte-range requests (206 Partial Content with Content-Range)
     #   - ETag / Last-Modified caching headers
     #
     # SIMULATION-ONLY: No user authentication. Do not use with real patient data.
-    @app.get("/media/{case_id}/{filename}")
-    async def serve_media(case_id: str, filename: str):
+    @app.get("/media/{file_path:path}")
+    async def serve_media(file_path: str):
         """
-        Serve stored simulation media files.
+        Serve stored simulation media files and derived artifacts (frames/audio).
 
         Supports HTTP range requests (206 Partial Content) for video seeking.
         No authentication — simulation/development environment only.
         """
-        relative = f"{case_id}/{filename}"
-        abs_path = get_absolute_path(relative)
+        abs_path = get_absolute_path(file_path)
 
         # Security: resolve path and ensure it stays inside media root
         from app.services.storage import _media_root as get_media_root
@@ -100,6 +102,10 @@ def create_app() -> FastAPI:
             ".webm": "video/webm",
             ".mov": "video/quicktime",
             ".avi": "video/x-msvideo",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".wav": "audio/wav",
         }
         content_type = mime_map.get(suffix, "application/octet-stream")
 

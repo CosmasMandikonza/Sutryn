@@ -22,8 +22,9 @@ from app.main import create_app
 # These files must be present — run scripts/generate_test_videos.py if missing.
 # ---------------------------------------------------------------------------
 TEST_DATA_DIR = Path(__file__).parent.parent.parent / "test_data"
-VIDEO_A = TEST_DATA_DIR / "sutryn_sim_A_8s.mp4"   # 8s, 1280x720, h264
-VIDEO_B = TEST_DATA_DIR / "sutryn_sim_B_15s.mp4"  # 15s, 854x480, h264
+VIDEO_A = TEST_DATA_DIR / "sutryn_sim_A_8s.mp4"          # 8s, 1280x720, h264 + aac
+VIDEO_B = TEST_DATA_DIR / "sutryn_sim_B_15s.mp4"         # 15s, 854x480, h264 + aac
+VIDEO_C = TEST_DATA_DIR / "sutryn_sim_C_noaudio_5s.mp4"  # 5s, 640x360, h264, no audio
 
 
 @pytest.fixture(name="client")
@@ -69,6 +70,13 @@ def read_video_b() -> bytes:
     if not VIDEO_B.exists():
         pytest.skip(f"Test video not found: {VIDEO_B}. Run FFmpeg to generate test data.")
     return VIDEO_B.read_bytes()
+
+
+def read_video_c_noaudio() -> bytes:
+    """Return bytes of real playable video C with no audio stream (5s, 640x360)."""
+    if not VIDEO_C.exists():
+        pytest.skip(f"Test video not found: {VIDEO_C}. Run FFmpeg to generate test data.")
+    return VIDEO_C.read_bytes()
 
 
 def make_fake_mp4_bytes(size: int = 512) -> bytes:

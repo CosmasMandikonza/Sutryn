@@ -27,9 +27,14 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Future integrations (not used in Milestone 1)
+    # Multimodal processing safeguards (Issue #6)
+    default_sampling_fps: float = 0.5
+    max_processing_frames: int = 60
+
+    # AI / Memory provider integrations (reported as not_configured when empty)
     videodb_api_key: str = ""
     gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
 
     @property
     def allowed_mime_types_set(self) -> set[str]:
