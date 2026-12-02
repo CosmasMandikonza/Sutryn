@@ -8,6 +8,12 @@ export interface Case {
   title: string;
   procedure_type: string | null;
   description: string | null;
+  asset_count: number;
+  total_duration_seconds: number | null;
+  poster_url: string | null;
+  media_status: "validated" | "failed" | "empty";
+  analysis_status: "indexed" | "preprocessed_no_ai" | "processing" | "not_indexed";
+  indexed_event_count: number;
   created_at: string;
   updated_at: string;
 }
