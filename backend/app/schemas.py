@@ -36,6 +36,13 @@ class CaseRead(BaseModel):
     title: str
     procedure_type: Optional[str]
     description: Optional[str]
+    # Real server-derived case library summary fields (backwards-compatible defaults)
+    asset_count: int = 0
+    total_duration_seconds: Optional[float] = None
+    poster_url: Optional[str] = None
+    media_status: str = "empty"
+    analysis_status: str = "not_indexed"
+    indexed_event_count: int = 0
     created_at: datetime
     updated_at: datetime
 

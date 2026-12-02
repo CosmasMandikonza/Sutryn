@@ -83,3 +83,32 @@ def test_two_cases_isolated(client):
     assert case_a["id"] != case_b["id"]
     list_resp = client.get("/api/cases")
     assert len(list_resp.json()) == 2
+
+
+def test_case_list_returns_real_summary_poster_duration_and_counts(client):
+    """Case library summary reflects actual uploaded & processed recordings (no fake stats)."""
+    import io
+    from tests.conftest import read_video_proc_laparoscopic
+
+    case = client.post("/api/cases", json={"title": "Summary Case", "procedure_type": "laparoscopic"}).json()
+    assert case["asset_count"] == 0
+    assert case["media_status"] == "empty"
+    assert case["poster_url"] is None
+
+    asset = client.post(
+        f"/api/cases/{case['id']}/assets",
+        files={"file": ("sim.mp4", io.BytesIO(read_video_proc_laparoscopic()), "video/mp4")},
+    ).json()["asset"]
+    client.post(
+        f"/api/cases/{case['id']}/assets/{asset['id']}/process",
+        json={"sampling_fps": 0.5, "max_frames": 10},
+    )
+
+    listed = client.get("/api/cases").json()
+    row = next(c for c in listed if c["id"] == case["id"])
+    assert row["asset_count"] == 1
+    assert 11.5 <= row["total_duration_seconds"] <= 12.5
+    assert row["media_status"] == "validated"
+    assert row["analysis_status"] == "preprocessed_no_ai"
+    assert row["poster_url"].startswith("/media/derived/")
+    assert row["indexed_event_count"] >= 3

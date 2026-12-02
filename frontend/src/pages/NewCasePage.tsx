@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
 import { casesApi } from "../lib/api";
 import type { VideoAsset } from "../lib/types";
 import { UploadZone } from "../components/video/UploadZone";
@@ -17,8 +18,6 @@ export function NewCasePage() {
   const [titleError, setTitleError] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState("");
-
-  // Created case ID — set after step 1 completes
   const [caseId, setCaseId] = useState<string | null>(null);
 
   async function handleCreateCase(e: React.FormEvent) {
@@ -46,7 +45,6 @@ export function NewCasePage() {
   }
 
   function handleUploadSuccess(_asset: VideoAsset, _streamUrl: string) {
-    // Navigate to the workspace after a brief moment
     if (caseId) {
       setTimeout(() => navigate(`/cases/${caseId}`), 800);
     }
@@ -54,158 +52,144 @@ export function NewCasePage() {
 
   return (
     <div className="max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
-      {/* Back */}
       <button
+        type="button"
         onClick={() => navigate("/cases")}
-        className="text-xs mb-6 flex items-center gap-1.5"
-        style={{
-          background: "none",
-          border: "none",
-          cursor: "pointer",
-          color: "var(--color-ink-muted)",
-          fontFamily: "var(--font-mono)",
-        }}
+        className="inline-flex items-center gap-1.5 text-[13px] mb-6 bg-transparent border-0 p-0 cursor-pointer transition-colors hover:text-[#EDF5F8]"
+        style={{ color: "var(--rad-ink-muted)" }}
       >
-        ← Cases
+        <ArrowLeft size={14} />
+        <span>Back to Cases</span>
       </button>
 
       <h1
-        className="text-2xl font-semibold mb-1"
-        style={{ color: "var(--color-ink)", fontFamily: "var(--font-display)" }}
+        className="m-0 mb-1"
+        style={{
+          color: "var(--rad-ink)",
+          fontFamily: "var(--font-display)",
+          fontSize: "2.25rem",
+          fontWeight: 400,
+        }}
       >
         New Case
       </h1>
-      <p className="text-sm mb-8" style={{ color: "var(--color-ink-muted)" }}>
-        Upload a surgical simulation recording to begin.
+      <p className="text-sm mb-7 m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+        Create a case and upload a permissioned simulation or educational video recording.
       </p>
 
       {/* Step indicators */}
-      <div className="flex items-center gap-3 mb-8">
-        {(["details", "upload"] as Step[]).map((s, i) => (
-          <div key={s} className="flex items-center gap-2">
-            <div
-              className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-medium"
-              style={{
-                background: step === s || (s === "details" && step === "upload")
-                  ? "var(--color-ink)"
-                  : "var(--color-divider)",
-                color: step === s || (s === "details" && step === "upload")
-                  ? "var(--color-canvas)"
-                  : "var(--color-ink-muted)",
-                fontFamily: "var(--font-mono)",
-              }}
-            >
-              {i + 1}
-            </div>
-            <span
-              className="text-xs"
-              style={{
-                color: step === s ? "var(--color-ink)" : "var(--color-ink-muted)",
-                fontFamily: "var(--font-mono)",
-              }}
-            >
-              {s === "details" ? "DETAILS" : "RECORDING"}
-            </span>
-            {i < 1 && (
+      <div className="flex flex-wrap items-center gap-3 mb-7">
+        {(["details", "upload"] as Step[]).map((s, i) => {
+          const active = step === s || (s === "details" && step === "upload");
+          return (
+            <div key={s} className="flex items-center gap-2">
               <div
-                className="w-6 h-px mx-1"
-                style={{ background: "var(--color-divider)" }}
-                aria-hidden="true"
-              />
-            )}
-          </div>
-        ))}
+                className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold tabular-nums"
+                style={{
+                  background: active ? "var(--rad-accent)" : "var(--rad-surface)",
+                  color: active ? "#041015" : "var(--rad-ink-muted)",
+                  border: active ? "none" : "1px solid var(--rad-border)",
+                  fontFamily: "var(--font-mono)",
+                }}
+              >
+                {i + 1}
+              </div>
+              <span
+                className="text-xs font-medium tracking-wide"
+                style={{ color: step === s ? "var(--rad-ink)" : "var(--rad-ink-muted)" }}
+              >
+                {s === "details" ? "Case Details" : "Upload Recording"}
+              </span>
+              {i < 1 && (
+                <div className="w-6 h-px mx-1" style={{ background: "var(--rad-border)" }} aria-hidden="true" />
+              )}
+            </div>
+          );
+        })}
       </div>
 
-      {/* Step 1: Case details */}
+      {/* Step 1: Details */}
       {step === "details" && (
-        <form onSubmit={handleCreateCase} className="flex flex-col gap-5" noValidate>
+        <form
+          onSubmit={handleCreateCase}
+          className="flex flex-col gap-5 rounded-2xl p-5 sm:p-6"
+          style={{ background: "var(--rad-inspector)", border: "1px solid var(--rad-border)" }}
+          noValidate
+        >
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="title"
-              className="text-xs font-medium"
-              style={{ color: "var(--color-ink)", fontFamily: "var(--font-mono)" }}
-            >
-              CASE TITLE <span aria-hidden="true" style={{ color: "var(--color-error)" }}>*</span>
+            <label htmlFor="title" className="text-[13px] font-medium" style={{ color: "var(--rad-ink)" }}>
+              Case title <span aria-hidden="true" style={{ color: "#FCA5A5" }}>*</span>
             </label>
             <input
               id="title"
               type="text"
               value={title}
-              onChange={(e) => { setTitle(e.target.value); setTitleError(""); }}
-              placeholder="e.g. Appendectomy Simulation A"
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setTitleError("");
+              }}
+              placeholder="e.g. Laparoscopic Box-Trainer Session 01"
               required
               autoFocus
-              className="rounded-lg px-4 py-2.5 text-sm"
+              className="rounded-xl px-3.5 py-2.5 text-sm outline-none transition-colors focus:border-[#47AFC1]"
               style={{
-                border: `1px solid ${titleError ? "var(--color-error)" : "var(--color-divider)"}`,
-                background: "var(--color-surface)",
-                color: "var(--color-ink)",
-                outline: "none",
+                border: `1px solid ${titleError ? "#EF4444" : "var(--rad-border)"}`,
+                background: "var(--rad-surface)",
+                color: "var(--rad-ink)",
                 width: "100%",
               }}
               aria-describedby={titleError ? "title-error" : undefined}
               aria-invalid={!!titleError}
             />
             {titleError && (
-              <p id="title-error" className="text-xs" style={{ color: "var(--color-error)" }} role="alert">
+              <p id="title-error" className="text-xs m-0" style={{ color: "#FCA5A5" }} role="alert">
                 {titleError}
               </p>
             )}
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="procedure"
-              className="text-xs font-medium"
-              style={{ color: "var(--color-ink)", fontFamily: "var(--font-mono)" }}
-            >
-              PROCEDURE TYPE <span style={{ color: "var(--color-ink-muted)", fontWeight: "normal" }}>(optional)</span>
+            <label htmlFor="procedure" className="text-[13px] font-medium" style={{ color: "var(--rad-ink)" }}>
+              Procedure profile <span className="font-normal" style={{ color: "var(--rad-ink-muted)" }}>(optional)</span>
             </label>
             <input
               id="procedure"
               type="text"
               value={procedureType}
               onChange={(e) => setProcedureType(e.target.value)}
-              placeholder="e.g. laparoscopic, thoracic"
-              className="rounded-lg px-4 py-2.5 text-sm"
+              placeholder="e.g. laparoscopic, thoracic, ophthalmic robotics"
+              className="rounded-xl px-3.5 py-2.5 text-sm outline-none transition-colors focus:border-[#47AFC1]"
               style={{
-                border: "1px solid var(--color-divider)",
-                background: "var(--color-surface)",
-                color: "var(--color-ink)",
-                outline: "none",
+                border: "1px solid var(--rad-border)",
+                background: "var(--rad-surface)",
+                color: "var(--rad-ink)",
                 width: "100%",
               }}
             />
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="description"
-              className="text-xs font-medium"
-              style={{ color: "var(--color-ink)", fontFamily: "var(--font-mono)" }}
-            >
-              NOTES <span style={{ color: "var(--color-ink-muted)", fontWeight: "normal" }}>(optional)</span>
+            <label htmlFor="description" className="text-[13px] font-medium" style={{ color: "var(--rad-ink)" }}>
+              Notes <span className="font-normal" style={{ color: "var(--rad-ink-muted)" }}>(optional)</span>
             </label>
             <textarea
               id="description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Any relevant context for this simulation…"
+              placeholder="Simulation context, media source, or objectives…"
               rows={3}
-              className="rounded-lg px-4 py-2.5 text-sm resize-none"
+              className="rounded-xl px-3.5 py-2.5 text-sm resize-none outline-none transition-colors focus:border-[#47AFC1]"
               style={{
-                border: "1px solid var(--color-divider)",
-                background: "var(--color-surface)",
-                color: "var(--color-ink)",
-                outline: "none",
+                border: "1px solid var(--rad-border)",
+                background: "var(--rad-surface)",
+                color: "var(--rad-ink)",
                 width: "100%",
               }}
             />
           </div>
 
           {saveState === "error" && (
-            <p className="text-xs" style={{ color: "var(--color-error)" }} role="alert">
+            <p className="text-xs m-0" style={{ color: "#FCA5A5" }} role="alert">
               {saveError}
             </p>
           )}
@@ -213,39 +197,36 @@ export function NewCasePage() {
           <button
             type="submit"
             disabled={saveState === "saving"}
-            className="rounded-lg py-2.5 text-sm font-medium transition-opacity disabled:opacity-50"
+            className="rounded-xl py-2.5 text-sm font-medium cursor-pointer transition-colors hover:bg-[#3A99AA] disabled:opacity-50"
             style={{
-              background: "var(--color-ink)",
-              color: "var(--color-canvas)",
+              background: "var(--rad-accent)",
+              color: "#041015",
               border: "none",
-              cursor: saveState === "saving" ? "not-allowed" : "pointer",
             }}
           >
-            {saveState === "saving" ? "Creating…" : "Continue to Upload"}
+            {saveState === "saving" ? "Creating case…" : "Continue to Upload"}
           </button>
         </form>
       )}
 
       {/* Step 2: Upload */}
       {step === "upload" && caseId && (
-        <div className="flex flex-col gap-4">
-          <p className="text-sm" style={{ color: "var(--color-ink-secondary)" }}>
-            Upload a supported surgical simulation video. No hardcoded filenames —
-            for guaranteed browser playback use MP4 (H.264/AAC) or WebM (VP8/VP9).
-            MOV, AVI, HEVC, and AV1 files are validated by FFprobe but depend on browser codec support.
+        <div
+          className="flex flex-col gap-4 rounded-2xl p-5 sm:p-6"
+          style={{ background: "var(--rad-inspector)", border: "1px solid var(--rad-border)" }}
+        >
+          <p className="text-sm m-0 leading-relaxed" style={{ color: "var(--rad-ink-secondary)" }}>
+            Upload a supported simulation recording. For guaranteed browser playback, use MP4 (H.264 `yuv420p` / AAC) or WebM (VP8/VP9). Never upload real patient data.
           </p>
-          <UploadZone caseId={caseId} onSuccess={handleUploadSuccess} />
+          <div className="rounded-xl p-2" style={{ background: "#F4F4F5" }}>
+            <UploadZone caseId={caseId} onSuccess={handleUploadSuccess} />
+          </div>
 
           <button
+            type="button"
             onClick={() => navigate(`/cases/${caseId}`)}
-            className="text-xs mt-2 self-start"
-            style={{
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              color: "var(--color-ink-muted)",
-              fontFamily: "var(--font-mono)",
-            }}
+            className="text-xs mt-1 self-start bg-transparent border-0 p-0 cursor-pointer hover:underline"
+            style={{ color: "var(--rad-ink-muted)" }}
           >
             Skip upload for now →
           </button>
