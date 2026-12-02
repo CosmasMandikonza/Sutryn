@@ -70,7 +70,7 @@ export interface MediaObservation {
   case_id: string;
   asset_id: string;
   job_id: string;
-  modality: "video_frame" | "audio_track" | "ai_observation" | "transcript_segment";
+  modality: "video_frame" | "scene_event" | "audio_track" | "ai_observation" | "transcript_segment";
   source_media_time_ms: number;
   end_media_time_ms: number;
   received_at: string;
@@ -82,6 +82,63 @@ export interface MediaObservation {
   summary: string;
   metadata_json: string | null;
   created_at: string;
+}
+
+export type MemorySearchMode = "multimodal" | "visual" | "spoken";
+
+export interface MemoryCitation {
+  case_id: string;
+  source_asset_id: string;
+  start_ms: number;
+  end_ms: number;
+  excerpt_text: string;
+  modality: "spoken" | "visual" | "multimodal";
+  extraction_source: string;
+  provider: string;
+  model_metadata: string;
+  model_generated: boolean;
+  uncertainty_note: string | null;
+  artifact_url: string | null;
+  recording_filename: string | null;
+  relevance_score: number | null;
+  relevance_is_not_truth: boolean;
+}
+
+export interface MemorySearchResponse {
+  case_id: string;
+  query: string;
+  mode: MemorySearchMode;
+  status:
+    | "ok"
+    | "no_evidence_found"
+    | "not_indexed"
+    | "indexing_in_progress"
+    | "not_configured"
+    | "provider_unavailable";
+  provider: string;
+  hits: MemoryCitation[];
+  message: string;
+}
+
+export interface MemoryIndexStatus {
+  case_id: string;
+  state:
+    | "not_configured"
+    | "not_indexed"
+    | "indexing_in_progress"
+    | "indexed"
+    | "partial"
+    | "provider_unavailable"
+    | "failed";
+  provider: string;
+  enabled_modalities: string[];
+  indexed_asset_ids: string[];
+  indexed_document_count: number;
+  ai_observations_count: number;
+  deterministic_events_count: number;
+  videodb_configured: boolean;
+  gemini_configured: boolean;
+  message: string;
 }
 
 export interface UploadResponse {

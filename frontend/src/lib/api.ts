@@ -5,7 +5,16 @@
  * In production, set VITE_API_BASE if the backend is on a different origin.
  */
 
-import type { Case, MediaObservation, ProcessingJob, UploadResponse, VideoAsset } from "./types";
+import type {
+  Case,
+  MediaObservation,
+  MemoryIndexStatus,
+  MemorySearchMode,
+  MemorySearchResponse,
+  ProcessingJob,
+  UploadResponse,
+  VideoAsset,
+} from "./types";
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
@@ -159,4 +168,30 @@ export const processingApi = {
     const q = modality ? `?modality=${encodeURIComponent(modality)}` : "";
     return request(`/api/cases/${caseId}/assets/${assetId}/observations${q}`);
   },
+};
+
+// ---------------------------------------------------------------------------
+// Case-Scoped Memory Engine (Issue #7)
+// ---------------------------------------------------------------------------
+
+export const memoryApi = {
+  status: (caseId: string, provider?: "local" | "videodb"): Promise<MemoryIndexStatus> => {
+    const q = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+    return request(`/api/cases/${caseId}/memory/status${q}`);
+  },
+
+  index: (caseId: string, options?: { asset_id?: string; provider?: "local" | "videodb" }): Promise<MemoryIndexStatus> =>
+    request(`/api/cases/${caseId}/memory/index`, {
+      method: "POST",
+      body: JSON.stringify(options ?? {}),
+    }),
+
+  search: (
+    caseId: string,
+    payload: { query: string; mode?: MemorySearchMode; limit?: number; provider?: "local" | "videodb" },
+  ): Promise<MemorySearchResponse> =>
+    request(`/api/cases/${caseId}/memory/search`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

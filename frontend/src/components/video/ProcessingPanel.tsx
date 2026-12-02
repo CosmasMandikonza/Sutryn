@@ -328,7 +328,7 @@ export function ProcessingPanel({ caseId, asset, onSeekMs, onJobUpdated }: Proce
         </p>
       )}
 
-      {/* Honest pointer to Issue #7 Memory search */}
+      {/* Honest pointer to Case Memory Search */}
       <p
         className="text-[11px] pt-2 border-t"
         style={{
@@ -337,7 +337,7 @@ export function ProcessingPanel({ caseId, asset, onSeekMs, onJobUpdated }: Proce
           fontFamily: "var(--font-mono)",
         }}
       >
-        MEMORY SEARCH (Issue #7): NOT CONFIGURED — case-scoped VideoDB / observation search contract defined; no search hits fabricated.
+        CASE MEMORY INDEX: SQLite FTS5 updated automatically after preprocessing (search in the Memory Search panel).
       </p>
     </section>
   );

@@ -25,6 +25,8 @@ TEST_DATA_DIR = Path(__file__).parent.parent.parent / "test_data"
 VIDEO_A = TEST_DATA_DIR / "sutryn_sim_A_8s.mp4"          # 8s, 1280x720, h264 + aac
 VIDEO_B = TEST_DATA_DIR / "sutryn_sim_B_15s.mp4"         # 15s, 854x480, h264 + aac
 VIDEO_C = TEST_DATA_DIR / "sutryn_sim_C_noaudio_5s.mp4"  # 5s, 640x360, h264, no audio
+VIDEO_PROC_LAP = TEST_DATA_DIR / "sutryn_sim_procedure_laparoscopic_12s.mp4"  # 12s, cuts at 4s & 8s
+VIDEO_PROC_THOR = TEST_DATA_DIR / "sutryn_sim_procedure_thoracic_10s.mp4"     # 10s, cut at 6s
 
 
 @pytest.fixture(name="client")
@@ -77,6 +79,20 @@ def read_video_c_noaudio() -> bytes:
     if not VIDEO_C.exists():
         pytest.skip(f"Test video not found: {VIDEO_C}. Run FFmpeg to generate test data.")
     return VIDEO_C.read_bytes()
+
+
+def read_video_proc_laparoscopic() -> bytes:
+    """Return bytes of synthetic laparoscopic training clip (12s, scene cuts at 4.0s & 8.0s)."""
+    if not VIDEO_PROC_LAP.exists():
+        pytest.skip(f"Test video not found: {VIDEO_PROC_LAP}.")
+    return VIDEO_PROC_LAP.read_bytes()
+
+
+def read_video_proc_thoracic() -> bytes:
+    """Return bytes of synthetic thoracic training clip (10s, scene cut at 6.0s)."""
+    if not VIDEO_PROC_THOR.exists():
+        pytest.skip(f"Test video not found: {VIDEO_PROC_THOR}.")
+    return VIDEO_PROC_THOR.read_bytes()
 
 
 def make_fake_mp4_bytes(size: int = 512) -> bytes:
