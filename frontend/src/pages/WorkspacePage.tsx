@@ -1,174 +1,151 @@
-import { useEffect, useState, useCallback } from "react";
-import { useParams, Link } from "react-router-dom";
-import type { Case, VideoAsset } from "../lib/types";
-import { casesApi, assetsApi } from "../lib/api";
-import { VideoPlayer } from "../components/video/VideoPlayer";
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Film,
+  Info,
+  Layers,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Upload,
+  X,
+} from "lucide-react";
+import { HaloSegmented } from "../components/ui/halo-segmented";
+import { PrecisionVideoStage } from "../components/workspace/PrecisionVideoStage";
+import { useWorkspaceData } from "../components/workspace/useWorkspaceData";
 import { UploadZone } from "../components/video/UploadZone";
-import { ProcessingPanel } from "../components/video/ProcessingPanel";
-import { MemorySearchPanel } from "../components/video/MemorySearchPanel";
+import type { MediaObservation, MemoryCitation, MemorySearchMode } from "../lib/types";
 
-type LoadState = "loading" | "not_found" | "error" | "ready";
+type InspectorTab = "evidence" | "frames" | "media";
+
+interface SelectedMoment {
+  key: string;
+  assetId: string;
+  recordingFilename: string;
+  startMs: number;
+  endMs: number;
+  summary: string;
+  modelGenerated: boolean;
+  provider: string;
+  uncertaintyNote: string;
+  artifactUrl: string | null;
+}
+
+function formatShortTime(ms: number): string {
+  const totalSec = ms / 1000;
+  const m = Math.floor(totalSec / 60);
+  const s = (totalSec % 60).toFixed(1).padStart(4, "0");
+  return `${m}:${s}`;
+}
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatDuration(seconds: number | null): string {
+function formatDur(seconds: number | null): string {
   if (seconds === null) return "—";
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function mediaStatusBadge(asset: VideoAsset): { label: string; color: string } {
-  switch (asset.media_status) {
-    case "queued":
-      return { label: "QUEUED", color: "var(--color-warning)" };
-    case "validating":
-      return { label: "VALIDATING", color: "var(--color-accent)" };
-    case "validated":
-      return { label: "MEDIA VALIDATED", color: "var(--color-success)" };
-    case "failed":
-      return { label: "VALIDATION FAILED", color: "var(--color-error)" };
-  }
-}
-
-function analysisStatusBadge(status: VideoAsset["analysis_status"]): { label: string; color: string } {
-  switch (status) {
-    case "indexed":
-      return { label: "INDEXED", color: "var(--color-success)" };
-    case "preprocessed_no_ai":
-      return { label: "PREPROCESSED · NO AI", color: "var(--color-warning)" };
-    case "processing":
-      return { label: "PROCESSING", color: "var(--color-accent)" };
-    case "queued":
-      return { label: "INDEX QUEUED", color: "var(--color-warning)" };
-    case "unsupported":
-      return { label: "UNSUPPORTED", color: "var(--color-error)" };
-    case "failed":
-      return { label: "FAILED", color: "var(--color-error)" };
-    case "not_configured":
-      return { label: "NOT CONFIGURED", color: "var(--color-ink-muted)" };
-    case "not_indexed":
-    default:
-      return { label: "NOT INDEXED", color: "var(--color-ink-muted)" };
-  }
-}
-
+/**
+ * Primary Case Workspace (/cases/:caseId) — Surgical Radiography Direction (Issues #13 & #14).
+ *
+ * Preserves all Issues #4–#7 engineering functionality:
+ * - Real HTML5 byte-range playback, precision source timeline, keyboard scrubbing
+ * - Real FFmpeg frame extraction, audio detection, pixel scene-transition markers
+ * - Real SQLite FTS5 case-scoped evidence search & cross-recording click-to-seek
+ * - Real Cult UI HaloSegmented (@base-ui/react + motion, adapted to Radiography tokens)
+ * - Honest AI-offline / unsupported / no-results / validation-failed states
+ */
 export function WorkspacePage() {
   const { caseId } = useParams<{ caseId: string }>();
-  const [loadState, setLoadState] = useState<LoadState>("loading");
-  const [errorMsg, setErrorMsg] = useState("");
-  const [caseData, setCaseData] = useState<Case | null>(null);
-  const [assets, setAssets] = useState<VideoAsset[]>([]);
-  const [activeAsset, setActiveAsset] = useState<VideoAsset | null>(null);
-  const [seekTarget, setSeekTarget] = useState<{ timeSeconds: number; seq: number } | null>(null);
-  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0);
+  const ws = useWorkspaceData(caseId);
 
-  const refreshAssets = useCallback(async () => {
-    if (!caseId) return;
-    try {
-      const updated = await assetsApi.list(caseId);
-      setAssets(updated);
-      setActiveAsset((prev) => (prev ? updated.find((a) => a.id === prev.id) ?? prev : updated[0] ?? null));
-      setMemoryRefreshKey((k) => k + 1);
-    } catch {
-      /* keep current UI state on transient refresh failure */
-    }
-  }, [caseId]);
+  const [activeTab, setActiveTab] = useState<InspectorTab>("evidence");
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [uploadDrawerOpen, setUploadDrawerOpen] = useState(false);
+  const [playheadMs, setPlayheadMs] = useState(0);
+  const [selectedMoment, setSelectedMoment] = useState<SelectedMoment | null>(null);
+  // Null = auto (expanded normally, auto-collapsed when search results are active)
+  const [filmstripManualOpen, setFilmstripManualOpen] = useState<boolean | null>(null);
 
-  function handleSeekMs(sourceTimeMs: number) {
-    setSeekTarget((prev) => ({
-      timeSeconds: sourceTimeMs / 1000,
-      seq: (prev?.seq ?? 0) + 1,
-    }));
-  }
+  const mediaOk = ws.activeAsset?.media_status === "validated";
+  const aiOnline = ws.latestJob?.ai_inference_status === "completed";
+  const indexedCount = ws.memoryStatus?.indexed_document_count ?? 0;
 
-  function handleSelectCitation(sourceAssetId: string, startMs: number) {
-    const targetAsset = assets.find((a) => a.id === sourceAssetId);
-    if (targetAsset && targetAsset.id !== activeAsset?.id) {
-      setActiveAsset(targetAsset);
-    }
-    handleSeekMs(startMs);
-  }
+  const hasActiveSearch = ws.searchResult !== null;
+  const filmstripExpanded = filmstripManualOpen !== null ? filmstripManualOpen : !hasActiveSearch;
 
-  async function load() {
-    if (!caseId) return;
-    setLoadState("loading");
-    try {
-      const [c, a] = await Promise.all([
-        casesApi.get(caseId),
-        assetsApi.list(caseId),
-      ]);
-      setCaseData(c);
-      setAssets(a);
-      if (a.length > 0) setActiveAsset(a[0]);
-      setLoadState("ready");
-    } catch (err: unknown) {
-      const e = err as { code?: string; message?: string };
-      if (e.code === "NOT_FOUND") {
-        setLoadState("not_found");
-      } else {
-        setErrorMsg(e.message ?? "Unknown error");
-        setLoadState("error");
-      }
-    }
-  }
+  const conciseStatus = !ws.activeAsset
+    ? "No recording selected"
+    : !mediaOk
+      ? "Media validation failed"
+      : aiOnline
+        ? `Media verified · ${indexedCount} AI citations`
+        : `Media verified · AI offline`;
 
-  useEffect(() => { load(); }, [caseId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  function handleUploadSuccess(asset: VideoAsset, _streamUrl: string) {
-    setAssets((prev) => [asset, ...prev]);
-    setActiveAsset(asset);
-  }
-
-  function handleUploadValidationFailed(asset: VideoAsset) {
-    // Keep recordings list truthful with persisted backend state, without claiming playback success
-    setAssets((prev) => [asset, ...prev]);
-  }
-
-  // ----------------------------------------------------------------
-  // Loading / error / not_found states — before full render
-  // ----------------------------------------------------------------
-  if (loadState === "loading") {
+  if (ws.loadState === "loading") {
     return (
-      <div className="flex items-center justify-center min-h-[calc(100vh-3rem)]" aria-live="polite" aria-busy="true">
-        <span className="text-sm" style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}>
-          Loading case…
-        </span>
+      <div
+        className="min-h-screen flex items-center justify-center"
+        style={{ background: "var(--rad-canvas)", color: "var(--rad-ink-muted)" }}
+        aria-live="polite"
+        aria-busy="true"
+      >
+        <span className="text-sm">Loading surgical workspace…</span>
       </div>
     );
   }
 
-  if (loadState === "not_found") {
+  if (ws.loadState === "not_found") {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[calc(100vh-3rem)] gap-4 text-center px-6">
-        <p className="text-sm font-medium" style={{ color: "var(--color-ink)" }}>Case not found</p>
-        <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
+      <div
+        className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center"
+        style={{ background: "var(--rad-canvas)", color: "var(--rad-ink)" }}
+      >
+        <p className="text-base font-medium">Case not found</p>
+        <p className="text-sm" style={{ color: "var(--rad-ink-secondary)" }}>
           This case ID does not exist or has been deleted.
         </p>
         <Link
           to="/cases"
-          className="text-xs"
-          style={{ color: "var(--color-accent)", fontFamily: "var(--font-mono)" }}
+          className="text-sm underline"
+          style={{ color: "var(--rad-accent-text)" }}
         >
-          ← Back to Cases
+          Return to Cases
         </Link>
       </div>
     );
   }
 
-  if (loadState === "error") {
+  if (ws.loadState === "error" || !ws.caseData) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[calc(100vh-3rem)] gap-3 px-6 text-center">
-        <p className="text-sm font-medium" style={{ color: "var(--color-error)" }}>Failed to load case</p>
-        <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>{errorMsg}</p>
+      <div
+        className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center"
+        style={{ background: "var(--rad-canvas)", color: "var(--rad-ink)" }}
+      >
+        <p className="text-base font-medium" style={{ color: "#FCA5A5" }}>
+          Unable to load case
+        </p>
+        <p className="text-sm" style={{ color: "var(--rad-ink-secondary)" }}>
+          {ws.loadError}
+        </p>
         <button
-          onClick={load}
-          className="text-xs px-3 py-1.5 rounded"
-          style={{ background: "var(--color-divider)", border: "none", cursor: "pointer", color: "var(--color-ink)" }}
+          type="button"
+          onClick={ws.reloadCase}
+          className="px-4 py-2 rounded-lg text-sm font-medium cursor-pointer"
+          style={{
+            background: "var(--rad-surface-elevated)",
+            color: "var(--rad-ink)",
+            border: "1px solid var(--rad-border-strong)",
+          }}
         >
           Retry
         </button>
@@ -176,233 +153,922 @@ export function WorkspacePage() {
     );
   }
 
-  if (!caseData) return null;
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    ws.runSearch();
+  }
 
-  // ----------------------------------------------------------------
-  // Workspace layout
-  // ----------------------------------------------------------------
+  function handleClearSearch() {
+    ws.setSearchQuery("");
+    ws.setSelectedCitationKey(null);
+    setSelectedMoment(null);
+    // Reset to browse detected moments cleanly
+    setFilmstripManualOpen(null);
+    ws.reloadCase();
+  }
+
+  function handleCitationSelect(hit: MemoryCitation, idx: number) {
+    const key = `${hit.source_asset_id}-${hit.start_ms}-${idx}`;
+    ws.setSelectedCitationKey(key);
+    setSelectedMoment({
+      key,
+      assetId: hit.source_asset_id,
+      recordingFilename: hit.recording_filename ?? ws.activeAsset?.original_filename ?? "Recording",
+      startMs: hit.start_ms,
+      endMs: hit.end_ms,
+      summary: hit.excerpt_text,
+      modelGenerated: hit.model_generated,
+      provider: hit.provider,
+      uncertaintyNote:
+        hit.uncertainty_note ??
+        (hit.model_generated
+          ? "Model-generated observation. Verify directly against the original video before drawing any clinical conclusion."
+          : "Pixel-level visual change detected by FFmpeg — does not confirm surgical phase or clinical event."),
+      artifactUrl: hit.artifact_url,
+    });
+    ws.selectCitation(hit.source_asset_id, hit.start_ms);
+  }
+
+  function handleSceneSelect(sc: MediaObservation) {
+    const key = `scene-${sc.id}`;
+    ws.setSelectedCitationKey(key);
+    setSelectedMoment({
+      key,
+      assetId: sc.asset_id,
+      recordingFilename: ws.activeAsset?.original_filename ?? "Recording",
+      startMs: sc.source_media_time_ms,
+      endMs: sc.end_media_time_ms,
+      summary: sc.summary,
+      modelGenerated: false,
+      provider: sc.provider,
+      uncertaintyNote:
+        "Deterministic FFmpeg visual shift only — does not identify anatomical structures, surgical phase, or clinical status.",
+      artifactUrl: sc.artifact_url,
+    });
+    ws.seekToMs(sc.source_media_time_ms);
+  }
+
   return (
-    <div className="flex flex-col min-h-[calc(100vh-3rem)] md:h-[calc(100vh-3rem)] md:overflow-hidden">
-      {/* Top strip */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2.5 border-b shrink-0"
-        style={{ borderColor: "var(--color-divider)", background: "var(--color-surface)" }}
+    <div
+      className="min-h-screen md:h-screen flex flex-col md:overflow-hidden"
+      style={{ background: "var(--rad-canvas)", color: "var(--rad-ink)", fontFamily: "var(--font-ui)" }}
+    >
+      {/* Authored Surgical Radiography Header */}
+      <header
+        className="flex items-center justify-between gap-3 px-4 md:px-5 h-12 md:h-[52px] shrink-0 border-b"
+        style={{ background: "var(--rad-header)", borderColor: "var(--rad-border)" }}
       >
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+        <div className="flex items-center gap-2.5 min-w-0">
           <Link
             to="/cases"
-            className="text-xs shrink-0"
-            style={{ color: "var(--color-ink-muted)", textDecoration: "none", fontFamily: "var(--font-mono)" }}
+            aria-label="Back to Cases"
+            className="inline-flex items-center gap-1.5 text-[13px] font-medium shrink-0 no-underline transition-colors hover:text-[#EDF5F8] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded px-1 py-0.5"
+            style={{ color: "var(--rad-ink-secondary)" }}
           >
-            ← Cases
+            <ArrowLeft size={15} />
+            <span className="hidden sm:inline">Cases</span>
           </Link>
-          <span style={{ color: "var(--color-divider)" }} aria-hidden="true">│</span>
-          <span className="text-sm font-medium truncate min-w-0" style={{ color: "var(--color-ink)" }}>
-            {caseData.title}
-          </span>
-          {caseData.procedure_type && (
+
+          <span className="opacity-30 select-none" style={{ color: "var(--rad-ink-muted)" }}>/</span>
+
+          <h1
+            className="truncate m-0 leading-tight font-semibold"
+            style={{
+              color: "var(--rad-ink)",
+              fontSize: "16px",
+              letterSpacing: "-0.015em",
+            }}
+          >
+            {ws.caseData.title}
+          </h1>
+
+          {ws.caseData.procedure_type && (
             <span
-              className="text-xs px-2 py-0.5 rounded shrink-0 max-w-[140px] truncate"
+              className="hidden sm:inline-flex items-center text-xs font-medium px-2.5 py-0.5 rounded-full shrink-0"
               style={{
-                background: "var(--color-divider)",
-                color: "var(--color-ink-secondary)",
-                fontFamily: "var(--font-mono)",
+                background: "var(--rad-accent-soft)",
+                color: "var(--rad-accent-text)",
               }}
             >
-              {caseData.procedure_type.toUpperCase()}
+              {ws.caseData.procedure_type}
             </span>
           )}
         </div>
 
-        <span
-          className="text-xs shrink-0"
-          style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}
-        >
-          SIMULATION
-        </span>
-      </div>
+        {/* Concise Truthful Status + Expandable Diagnostics + Simulation Indicator */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setDiagnosticsOpen((v) => !v)}
+            aria-expanded={diagnosticsOpen}
+            aria-controls="workspace-diagnostics-bar"
+            className="hidden md:inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+            style={{
+              background: "var(--rad-surface)",
+              border: "1px solid var(--rad-border)",
+              color: "var(--rad-ink-secondary)",
+            }}
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ background: mediaOk ? "var(--rad-accent)" : "#EF4444" }}
+            />
+            <span>{conciseStatus}</span>
+            {diagnosticsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </button>
 
-      {/* Main workspace: video + right panel
-          On mobile (<768px): stacked vertically (video full-width above, panel below)
-          On desktop (>=768px): side-by-side */}
-      <div className="flex flex-col md:flex-row flex-1 md:overflow-hidden">
-        {/* Left: video area */}
+          <span
+            className="text-[11px] font-medium tracking-wider px-2 py-0.5 rounded shrink-0"
+            style={{
+              fontFamily: "var(--font-mono)",
+              background: "rgba(127, 161, 176, 0.14)",
+              color: "var(--rad-ink-secondary)",
+            }}
+            title="Simulation-only local workspace — never upload real patient footage"
+          >
+            SIM
+          </span>
+        </div>
+      </header>
+
+      {/* Expandable Technical Diagnostics Disclosure (hidden by default — zero debug clutter) */}
+      {diagnosticsOpen && (
         <div
-          className="flex flex-col md:overflow-y-auto p-4 gap-4 min-w-0 flex-1"
-          style={{ background: "var(--color-stage)" }}
+          id="workspace-diagnostics-bar"
+          className="px-4 md:px-5 py-3 border-b text-[13px] flex flex-wrap items-center justify-between gap-x-6 gap-y-2 shrink-0"
+          style={{
+            background: "#091319",
+            borderColor: "var(--rad-border)",
+            color: "var(--rad-ink-secondary)",
+          }}
         >
-          {activeAsset ? (
+          <div className="flex flex-wrap gap-x-6 gap-y-1.5">
+            <span>
+              <strong style={{ color: "var(--rad-ink)" }}>Media:</strong>{" "}
+              {ws.activeAsset?.media_status ?? "none"}
+              {ws.activeAsset ? (
+                <span className="ml-1 tabular-nums" style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}>
+                  ({formatBytes(ws.activeAsset.size_bytes)})
+                </span>
+              ) : null}
+            </span>
+            <span>
+              <strong style={{ color: "var(--rad-ink)" }}>Index:</strong>{" "}
+              {ws.memoryStatus?.provider ?? "sqlite_fts5_local"} (
+              {ws.memoryStatus?.deterministic_events_count ?? 0} visual/audio ·{" "}
+              {ws.memoryStatus?.ai_observations_count ?? 0} AI)
+            </span>
+            <span>
+              <strong style={{ color: "var(--rad-ink)" }}>AI Inference:</strong>{" "}
+              {ws.latestJob?.ai_inference_status ?? "not_configured"}
+              {!aiOnline ? " (GEMINI_API_KEY unset — no clinical findings generated)" : ""}
+            </span>
+            <span>
+              <strong style={{ color: "var(--rad-ink)" }}>Audio:</strong>{" "}
+              {ws.latestJob?.transcript_status === "no_audio"
+                ? "No audio stream"
+                : ws.latestJob?.audio_extracted
+                  ? "16 kHz WAV extracted (STT offline)"
+                  : "Not extracted"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDiagnosticsOpen(false)}
+            className="text-xs font-medium underline cursor-pointer bg-transparent border-0 p-0"
+            style={{ color: "var(--rad-accent-text)" }}
+          >
+            Hide diagnostics
+          </button>
+        </div>
+      )}
+
+      {/* Main Two-Region Composition:
+          Desktop (~65% left imaging stage + timeline, ~35% right evidence inspector)
+          Mobile (full-width playable video + timeline directly above tabbed Evidence/Frames/Media) */}
+      <div className="flex flex-col md:flex-row flex-1 md:overflow-hidden min-h-0">
+        {/* LEFT (~65%): Dominant Video Stage + Precision Timeline + Compact Auto-Collapsing Filmstrip */}
+        <section
+          className="flex flex-col md:flex-[1.85] min-w-0 md:overflow-y-auto px-3.5 py-3.5 md:px-6 md:py-5 gap-3"
+          style={{ background: "var(--rad-canvas)" }}
+          aria-label="Primary surgical video player"
+        >
+          {ws.activeAsset ? (
             <>
-              {/* Show failed state clearly instead of attempting playback */}
-              {activeAsset.status === "failed" ? (
+              {ws.activeAsset.status === "failed" ? (
                 <div
-                  className="rounded-lg p-5 sm:p-6 text-sm text-center"
-                  style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)" }}
+                  className="rounded-xl p-6 text-center flex flex-col gap-2"
+                  style={{
+                    background: "rgba(239, 68, 68, 0.08)",
+                    border: "1px solid rgba(239, 68, 68, 0.30)",
+                  }}
                   role="alert"
                 >
-                  <p className="font-medium mb-1" style={{ color: "var(--color-error)", fontFamily: "var(--font-mono)" }}>
-                    VALIDATION FAILED — NOT PLAYABLE
+                  <p className="text-sm font-semibold" style={{ color: "#FCA5A5" }}>
+                    Recording failed media validation and cannot be played
                   </p>
-                  <p className="text-xs break-words" style={{ color: "var(--color-ink-muted)" }}>
-                    {activeAsset.error_message ?? "This file could not be validated as playable video."}
-                  </p>
-                  <p className="text-xs mt-2 opacity-60 break-words" style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}>
-                    File saved for diagnostics — upload an MP4 (H.264/AAC) or WebM (VP8/VP9) recording for guaranteed browser playback.
+                  <p className="text-sm" style={{ color: "var(--rad-ink-secondary)" }}>
+                    {ws.activeAsset.error_message ?? "FFprobe rejected this file."}
                   </p>
                 </div>
               ) : (
-                <VideoPlayer
-                  src={activeAsset.stream_url}
-                  title={activeAsset.original_filename}
-                  seekTarget={seekTarget}
-                  className="w-full"
+                <PrecisionVideoStage
+                  src={ws.activeAsset.stream_url}
+                  title={ws.activeAsset.original_filename}
+                  durationHintSeconds={ws.activeAsset.duration_seconds}
+                  seekTarget={ws.seekTarget}
+                  frameObservations={ws.frameObservations}
+                  sceneObservations={ws.sceneObservations}
+                  onSeekMs={ws.seekToMs}
+                  onSelectScene={handleSceneSelect}
+                  onTimeChange={setPlayheadMs}
                 />
               )}
-              {/* Asset metadata bar — explicitly separates media validation from future AI indexing */}
-              <div
-                className="flex gap-x-5 gap-y-3 flex-wrap px-1"
-                style={{ fontFamily: "var(--font-mono)" }}
-              >
-                {[
-                  { label: "FILE", value: activeAsset.original_filename, breakAll: true },
-                  { label: "SIZE", value: formatBytes(activeAsset.size_bytes) },
-                  { label: "DURATION", value: formatDuration(activeAsset.duration_seconds) },
-                  {
-                    label: "MEDIA",
-                    value: mediaStatusBadge(activeAsset).label,
-                    color: mediaStatusBadge(activeAsset).color,
-                  },
-                  {
-                    label: "AI INDEX",
-                    value: analysisStatusBadge(activeAsset.analysis_status).label,
-                    color: analysisStatusBadge(activeAsset.analysis_status).color,
-                  },
-                ].map(({ label, value, color, breakAll }) => (
-                  <div key={label} className="flex flex-col gap-0.5 min-w-0 max-w-full">
-                    <span className="text-xs" style={{ color: "var(--color-ink-muted)" }}>{label}</span>
-                    <span
-                      className={breakAll ? "text-xs break-all" : "text-xs"}
-                      style={{ color: color ?? "var(--color-ink-muted)" }}
+
+              {/* Compact Under-Stage Context Row */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="text-[13px] font-medium truncate"
+                    style={{ color: "var(--rad-ink)" }}
+                  >
+                    {ws.activeAsset.original_filename}
+                  </span>
+                  <span
+                    className="text-xs shrink-0 tabular-nums"
+                    style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}
+                  >
+                    {formatDur(ws.activeAsset.duration_seconds)} · {formatBytes(ws.activeAsset.size_bytes)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {/* Mobile Diagnostics Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setDiagnosticsOpen((v) => !v)}
+                    aria-expanded={diagnosticsOpen}
+                    className="md:hidden inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full cursor-pointer"
+                    style={{
+                      background: "var(--rad-surface)",
+                      border: "1px solid var(--rad-border)",
+                      color: "var(--rad-ink-secondary)",
+                    }}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--rad-accent)" }} />
+                    <span>{aiOnline ? "AI ready" : "AI offline · Details"}</span>
+                  </button>
+
+                  {ws.frameObservations.length === 0 && ws.activeAsset.status !== "failed" && (
+                    <button
+                      type="button"
+                      disabled={ws.processing}
+                      onClick={() => ws.triggerProcessing(false)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#3A99AA] disabled:opacity-45"
+                      style={{
+                        background: "var(--rad-accent)",
+                        color: "#041015",
+                        border: "none",
+                      }}
                     >
-                      {value}
-                    </span>
-                  </div>
-                ))}
+                      <RefreshCw size={12} className={ws.processing ? "animate-spin" : ""} />
+                      <span>{ws.processing ? "Extracting…" : "Extract frames"}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {/* Multimodal preprocessing & source-timed frame strip (Issue #6) */}
-              <ProcessingPanel
-                caseId={caseId!}
-                asset={activeAsset}
-                onSeekMs={handleSeekMs}
-                onJobUpdated={refreshAssets}
-              />
+              {/* Refined Compact Desktop Keyframe Filmstrip (auto-collapses during search, toggleable anytime) */}
+              {ws.frameObservations.length > 0 && (
+                <div
+                  className="hidden md:flex flex-col gap-2 rounded-xl px-3.5 py-2.5"
+                  style={{
+                    background: "var(--rad-inspector)",
+                    border: "1px solid var(--rad-border)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFilmstripManualOpen((prev) => !(prev ?? !hasActiveSearch))}
+                      aria-expanded={filmstripExpanded}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:text-[#EDF5F8] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
+                      style={{ color: "var(--rad-ink-secondary)" }}
+                    >
+                      {filmstripExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      <span>Source keyframes ({ws.frameObservations.length})</span>
+                      {!filmstripExpanded && hasActiveSearch && (
+                        <span className="text-xs font-normal" style={{ color: "var(--rad-ink-muted)" }}>
+                          — collapsed during search
+                        </span>
+                      )}
+                    </button>
+
+                    <span className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                      Click any frame to seek
+                    </span>
+                  </div>
+
+                  {filmstripExpanded && (
+                    <div className="grid grid-cols-6 gap-2">
+                      {ws.frameObservations.slice(0, 6).map((f) => {
+                        const isNearPlayhead = Math.abs(playheadMs - f.source_media_time_ms) < 1200;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => ws.seekToMs(f.source_media_time_ms)}
+                            aria-label={`Seek to keyframe at ${formatShortTime(f.source_media_time_ms)}`}
+                            aria-pressed={isNearPlayhead}
+                            className="group relative rounded-lg overflow-hidden text-left cursor-pointer p-0 transition-all duration-150 hover:border-[#88D9E6] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                            style={{
+                              background: "#050A0E",
+                              border: isNearPlayhead
+                                ? "1.5px solid var(--rad-accent-text)"
+                                : "1px solid var(--rad-border)",
+                            }}
+                          >
+                            {f.artifact_url && (
+                              <img
+                                src={f.artifact_url}
+                                alt={`Keyframe at ${formatShortTime(f.source_media_time_ms)}`}
+                                className="w-full h-14 object-cover block"
+                                loading="lazy"
+                              />
+                            )}
+                            <span
+                              className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded text-[10px] tabular-nums"
+                              style={{
+                                background: "rgba(4, 8, 12, 0.85)",
+                                color: isNearPlayhead ? "var(--rad-accent-text)" : "var(--rad-ink)",
+                                fontFamily: "var(--font-mono)",
+                              }}
+                            >
+                              {formatShortTime(f.source_media_time_ms)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           ) : (
-            <div className="flex flex-col items-center justify-center flex-1 gap-3 py-16 text-center">
-              <div className="text-4xl opacity-20" aria-hidden="true">▷</div>
-              <p className="text-sm" style={{ color: "var(--color-ink-muted)" }}>
+            <div className="flex-1 flex flex-col items-center justify-center py-16 text-center gap-2">
+              <p className="text-sm font-medium" style={{ color: "var(--rad-ink)" }}>
                 No recording selected
               </p>
-              <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
-                Upload a recording or select one from the recordings panel.
+              <p className="text-sm" style={{ color: "var(--rad-ink-muted)" }}>
+                Open Media to upload or select a simulation recording.
               </p>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Right (desktop) / Bottom (mobile): case evidence search, recordings & upload panel */}
-        <div
-          className="flex flex-col w-full md:w-[clamp(280px,30vw,360px)] md:shrink-0 border-t md:border-t-0 md:border-l md:overflow-y-auto min-w-0"
-          style={{
-            borderColor: "var(--color-divider)",
-            background: "var(--color-canvas)",
-          }}
+        {/* RIGHT (~35% desktop) / BELOW STAGE (mobile): Integrated Evidence & Search Inspector */}
+        <aside
+          className="flex flex-col md:flex-1 md:min-w-[350px] md:max-w-[470px] border-t md:border-t-0 md:border-l md:overflow-hidden min-h-0"
+          style={{ background: "var(--rad-inspector)", borderColor: "var(--rad-border)" }}
+          aria-label="Evidence and case inspector"
         >
-          {/* Case-scoped evidence search (Issue #7) */}
-          <MemorySearchPanel
-            caseId={caseId!}
-            refreshKey={memoryRefreshKey}
-            onSelectCitation={handleSelectCitation}
-          />
+          {/* Real Cult UI HaloSegmented Control */}
+          <div
+            className="px-4 pt-3.5 pb-3 border-b shrink-0"
+            style={{ borderColor: "var(--rad-border)" }}
+          >
+            <HaloSegmented
+              value={activeTab}
+              onValueChange={(v) => setActiveTab(v as InspectorTab)}
+              ariaLabel="Inspector view"
+              items={[
+                {
+                  value: "evidence",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Search size={13} />
+                      <span>Evidence</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "frames",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Layers size={13} />
+                      <span>Frames</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "media",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Film size={13} />
+                      <span>Media ({ws.assets.length})</span>
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </div>
 
-          {/* Recordings section */}
-          <div className="px-4 pt-5 pb-3 border-b" style={{ borderColor: "var(--color-divider)" }}>
-            <p
-              className="text-xs font-medium mb-3"
-              style={{ color: "var(--color-ink)", fontFamily: "var(--font-mono)" }}
-            >
-              RECORDINGS ({assets.length})
-            </p>
-
-            {assets.length === 0 ? (
-              <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
-                No recordings yet. Upload one below.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {assets.map((asset) => {
-                  const mediaBadge = mediaStatusBadge(asset);
-                  const aiBadge = analysisStatusBadge(asset.analysis_status);
-                  const isActive = activeAsset?.id === asset.id;
-                  return (
+          {/* Inspector Scroll Body */}
+          <div className="flex-1 md:overflow-y-auto px-4 py-4 flex flex-col gap-4 min-h-0">
+            {/* TAB 1: EVIDENCE & CASE SEARCH */}
+            {activeTab === "evidence" && (
+              <>
+                <form onSubmit={handleSearchSubmit} className="flex flex-col gap-2.5">
+                  <div
+                    className="flex items-center gap-2 rounded-xl px-3 py-2 transition-colors focus-within:border-[#47AFC1]"
+                    style={{
+                      background: "var(--rad-surface)",
+                      border: "1px solid var(--rad-border)",
+                    }}
+                  >
+                    <Search size={15} style={{ color: "var(--rad-ink-muted)" }} className="shrink-0" />
+                    <input
+                      type="search"
+                      value={ws.searchQuery}
+                      onChange={(e) => ws.setSearchQuery(e.target.value)}
+                      placeholder="Search moments in this case…"
+                      aria-label="Search evidence in this case"
+                      className="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm"
+                      style={{ color: "var(--rad-ink)" }}
+                    />
+                    {ws.searchQuery && (
+                      <button
+                        type="button"
+                        onClick={handleClearSearch}
+                        aria-label="Clear search"
+                        className="p-1 rounded cursor-pointer bg-transparent border-0 hover:text-[#EDF5F8]"
+                        style={{ color: "var(--rad-ink-muted)" }}
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
                     <button
-                      key={asset.id}
-                      onClick={() => setActiveAsset(asset)}
-                      className="flex flex-col gap-1 text-left w-full min-w-0 rounded-lg px-3 py-2.5 transition-colors"
+                      type="submit"
+                      disabled={ws.searching || !ws.searchQuery.trim()}
+                      className="px-3 py-1 rounded-lg text-xs font-medium shrink-0 cursor-pointer transition-colors hover:bg-[#1C3F50] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] disabled:opacity-40"
                       style={{
-                        background: isActive ? "var(--color-surface)" : "transparent",
-                        border: `1px solid ${isActive ? "var(--color-accent)" : "var(--color-divider)"}`,
-                        cursor: "pointer",
+                        background: "var(--rad-surface-elevated)",
+                        color: "var(--rad-ink)",
+                        border: "1px solid var(--rad-border-strong)",
                       }}
-                      aria-pressed={isActive}
-                      aria-label={`Select recording: ${asset.original_filename}`}
                     >
-                      <span className="text-xs font-medium truncate block w-full" style={{ color: "var(--color-ink)" }}>
-                        {asset.original_filename}
-                      </span>
-                      <div className="flex items-center justify-between gap-2 w-full">
+                      {ws.searching ? "Searching…" : "Search"}
+                    </button>
+                  </div>
+
+                  {/* Modality Filter + Indexed Count */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1" role="group" aria-label="Search modality">
+                      {(
+                        [
+                          { id: "multimodal", label: "All" },
+                          { id: "visual", label: "Visual" },
+                          { id: "spoken", label: "Audio" },
+                        ] as { id: MemorySearchMode; label: string }[]
+                      ).map((m) => {
+                        const active = ws.searchMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => ws.setSearchMode(m.id)}
+                            aria-pressed={active}
+                            className="text-xs px-2.5 py-1 rounded-md cursor-pointer transition-colors hover:text-[#EDF5F8] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                            style={{
+                              background: active ? "var(--rad-accent-soft)" : "transparent",
+                              color: active ? "var(--rad-accent-text)" : "var(--rad-ink-muted)",
+                              border: active ? "1px solid var(--rad-border-strong)" : "1px solid transparent",
+                              fontWeight: active ? 500 : 400,
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <span className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                      {indexedCount} indexed event{indexedCount === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                </form>
+
+                {/* Quiet, honest status note (no loud amber debug banner) */}
+                {!aiOnline && (
+                  <p
+                    className="m-0 flex items-start gap-2 text-[13px] leading-snug"
+                    style={{ color: "var(--rad-ink-muted)" }}
+                  >
+                    <Info size={14} className="shrink-0 mt-0.5" style={{ color: "var(--rad-accent)" }} />
+                    <span>
+                      AI visual inference is offline — searching deterministic visual shifts and audio records only.
+                    </span>
+                  </p>
+                )}
+
+                {ws.searchError && (
+                  <div
+                    className="text-sm px-3.5 py-2.5 rounded-xl"
+                    style={{
+                      color: "#FCA5A5",
+                      background: "rgba(239, 68, 68, 0.10)",
+                      border: "1px solid rgba(239, 68, 68, 0.25)",
+                    }}
+                    role="alert"
+                  >
+                    {ws.searchError}
+                  </div>
+                )}
+
+                {/* STRENGTHENED EVIDENCE HIERARCHY: Selected Source Moment Detail Card */}
+                {selectedMoment && (
+                  <div
+                    className="rounded-xl p-4 flex flex-col gap-3"
+                    style={{
+                      background: "var(--rad-surface-elevated)",
+                      border: "1px solid var(--rad-border-strong)",
+                    }}
+                    aria-label="Selected source moment"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
                         <span
-                          className="text-xs truncate"
-                          style={{ color: mediaBadge.color, fontFamily: "var(--font-mono)" }}
+                          className="text-sm font-semibold tabular-nums"
+                          style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
                         >
-                          {mediaBadge.label}
+                          {formatShortTime(selectedMoment.startMs)}
                         </span>
                         <span
-                          className="text-xs tabular-nums shrink-0"
-                          style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}
+                          className="text-xs tabular-nums"
+                          style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}
                         >
-                          {formatBytes(asset.size_bytes)}
+                          ({selectedMoment.startMs}ms)
                         </span>
                       </div>
                       <span
-                        className="text-[11px] opacity-75"
-                        style={{ color: aiBadge.color, fontFamily: "var(--font-mono)" }}
+                        className="text-xs font-medium px-2.5 py-0.5 rounded-full"
+                        style={{
+                          background: selectedMoment.modelGenerated
+                            ? "var(--rad-accent-soft)"
+                            : "rgba(127, 161, 176, 0.16)",
+                          color: selectedMoment.modelGenerated
+                            ? "var(--rad-accent-text)"
+                            : "var(--rad-ink-secondary)",
+                        }}
                       >
-                        AI: {aiBadge.label}
+                        {selectedMoment.modelGenerated
+                          ? `AI · ${selectedMoment.provider}`
+                          : "Pixel transition"}
                       </span>
+                    </div>
+
+                    <p className="text-sm leading-relaxed m-0" style={{ color: "var(--rad-ink)" }}>
+                      {selectedMoment.summary}
+                    </p>
+
+                    <div
+                      className="pt-2.5 border-t flex flex-col gap-1.5 text-[13px]"
+                      style={{ borderColor: "var(--rad-border)" }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span style={{ color: "var(--rad-ink-muted)" }}>Source</span>
+                        <span className="truncate font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                          {selectedMoment.recordingFilename}
+                        </span>
+                      </div>
+                      <div className="flex items-start gap-2 pt-0.5" style={{ color: "var(--rad-ink-muted)" }}>
+                        <ShieldAlert size={14} className="shrink-0 mt-0.5" />
+                        <span className="leading-snug">{selectedMoment.uncertaintyNote}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Search Results OR Detected Moments Feed */}
+                {ws.searchResult ? (
+                  ws.searchResult.status !== "ok" ? (
+                    <div
+                      className="rounded-xl px-4 py-5 flex flex-col gap-1.5"
+                      style={{
+                        background: "var(--rad-surface)",
+                        border: "1px solid var(--rad-border)",
+                      }}
+                      role="status"
+                    >
+                      <p className="text-sm font-medium m-0" style={{ color: "var(--rad-ink)" }}>
+                        {ws.searchResult.status === "no_evidence_found"
+                          ? "No matching moments found"
+                          : ws.searchResult.status === "not_indexed"
+                            ? "Case not yet indexed"
+                            : "Search unavailable"}
+                      </p>
+                      <p className="text-[13px] leading-relaxed m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+                        {ws.searchResult.message}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      <div className="flex items-center justify-between text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                        <span>
+                          {ws.searchResult.hits.length} matching citation{ws.searchResult.hits.length === 1 ? "" : "s"}
+                        </span>
+                        <span>Relevance ≠ clinical truth</span>
+                      </div>
+
+                      <div className="flex flex-col gap-2.5">
+                        {ws.searchResult.hits.map((hit, idx) => {
+                          const key = `${hit.source_asset_id}-${hit.start_ms}-${idx}`;
+                          const isSelected = ws.selectedCitationKey === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => handleCitationSelect(hit, idx)}
+                              aria-label={`Jump to ${formatShortTime(hit.start_ms)} in ${hit.recording_filename ?? "recording"}`}
+                              aria-pressed={isSelected}
+                              className="flex flex-col gap-2 text-left w-full rounded-xl p-3.5 cursor-pointer transition-colors duration-150 hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                              style={{
+                                background: isSelected ? "var(--rad-surface-elevated)" : "var(--rad-surface)",
+                                border: `1px solid ${isSelected ? "var(--rad-accent)" : "var(--rad-border)"}`,
+                                borderLeft: `3px solid ${isSelected ? "var(--rad-accent-text)" : "var(--rad-accent)"}`,
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-2 w-full">
+                                <span
+                                  className="text-[13px] font-semibold tabular-nums"
+                                  style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
+                                >
+                                  {formatShortTime(hit.start_ms)} →
+                                </span>
+                                <span
+                                  className="text-xs font-medium px-2 py-0.5 rounded-full"
+                                  style={{
+                                    background: hit.model_generated
+                                      ? "var(--rad-accent-soft)"
+                                      : "rgba(127, 161, 176, 0.14)",
+                                    color: hit.model_generated
+                                      ? "var(--rad-accent-text)"
+                                      : "var(--rad-ink-secondary)",
+                                  }}
+                                >
+                                  {hit.model_generated ? `AI · ${hit.provider}` : "Pixel transition"}
+                                </span>
+                              </div>
+
+                              <div className="flex gap-3 items-start">
+                                {hit.artifact_url && (
+                                  <img
+                                    src={hit.artifact_url}
+                                    alt={`Source frame at ${formatShortTime(hit.start_ms)}`}
+                                    className="w-24 aspect-video object-cover rounded-md shrink-0 block"
+                                    style={{ border: "1px solid var(--rad-border)" }}
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1 flex flex-col gap-1">
+                                  <p className="text-sm leading-snug m-0" style={{ color: "var(--rad-ink)" }}>
+                                    {hit.excerpt_text}
+                                  </p>
+                                  {hit.recording_filename && (
+                                    <span
+                                      className="text-xs truncate"
+                                      style={{ color: "var(--rad-ink-muted)" }}
+                                    >
+                                      {hit.recording_filename}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                      <span>Detected visual shifts in this recording</span>
+                      <span>Click to seek</span>
+                    </div>
+
+                    {ws.sceneObservations.length > 0 ? (
+                      <div className="flex flex-col gap-2.5">
+                        {ws.sceneObservations.map((sc) => {
+                          const isSelected = selectedMoment?.key === `scene-${sc.id}`;
+                          return (
+                            <button
+                              key={sc.id}
+                              type="button"
+                              onClick={() => handleSceneSelect(sc)}
+                              aria-pressed={isSelected}
+                              className="flex items-start gap-3 text-left w-full rounded-xl p-3 cursor-pointer transition-colors duration-150 hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                              style={{
+                                background: isSelected ? "var(--rad-surface-elevated)" : "var(--rad-surface)",
+                                border: `1px solid ${isSelected ? "var(--rad-accent)" : "var(--rad-border)"}`,
+                              }}
+                            >
+                              {sc.artifact_url && (
+                                <img
+                                  src={sc.artifact_url}
+                                  alt={`Visual shift at ${formatShortTime(sc.source_media_time_ms)}`}
+                                  className="w-22 aspect-video object-cover rounded-md shrink-0 block"
+                                  style={{ border: "1px solid var(--rad-border)" }}
+                                />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className="text-[13px] font-semibold tabular-nums"
+                                    style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
+                                  >
+                                    {formatShortTime(sc.source_media_time_ms)}
+                                  </span>
+                                  <span className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                                    Pixel shift
+                                  </span>
+                                </div>
+                                <p className="text-[13px] leading-snug mt-1 m-0 line-clamp-2" style={{ color: "var(--rad-ink-secondary)" }}>
+                                  {sc.summary}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-sm leading-relaxed m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+                        No visual transitions detected yet in this recording. Run frame extraction in Media or search across indexed case events above.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* TAB 2: SOURCE-TIMED FRAMES */}
+            {activeTab === "frames" && (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                    {ws.frameObservations.length} sampled frames (0.5 fps)
+                  </span>
+                  {ws.activeAsset && ws.activeAsset.status !== "failed" && (
+                    <button
+                      type="button"
+                      disabled={ws.processing}
+                      onClick={() => ws.triggerProcessing(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
+                      style={{ color: "var(--rad-accent-text)" }}
+                    >
+                      <RefreshCw size={12} className={ws.processing ? "animate-spin" : ""} />
+                      <span>{ws.processing ? "Extracting…" : "Re-extract"}</span>
                     </button>
-                  );
-                })}
+                  )}
+                </div>
+
+                {ws.frameObservations.length === 0 ? (
+                  <p className="text-sm m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+                    No keyframes extracted yet for this recording.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {ws.frameObservations.map((f) => {
+                      const isNear = Math.abs(playheadMs - f.source_media_time_ms) < 1200;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => ws.seekToMs(f.source_media_time_ms)}
+                          aria-label={`Seek video to ${formatShortTime(f.source_media_time_ms)}`}
+                          aria-pressed={isNear}
+                          className="rounded-xl overflow-hidden text-left cursor-pointer p-0 transition-colors hover:border-[#88D9E6] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                          style={{
+                            background: "var(--rad-surface)",
+                            border: `1px solid ${isNear ? "var(--rad-accent-text)" : "var(--rad-border)"}`,
+                          }}
+                        >
+                          {f.artifact_url && (
+                            <img
+                              src={f.artifact_url}
+                              alt={`Frame at ${formatShortTime(f.source_media_time_ms)}`}
+                              className="w-full aspect-video object-cover block"
+                              loading="lazy"
+                            />
+                          )}
+                          <div className="px-2.5 py-2 flex items-center justify-between">
+                            <span
+                              className="text-xs font-medium tabular-nums"
+                              style={{
+                                color: isNear ? "var(--rad-accent-text)" : "var(--rad-ink)",
+                                fontFamily: "var(--font-mono)",
+                              }}
+                            >
+                              {formatShortTime(f.source_media_time_ms)}
+                            </span>
+                            <span
+                              className="text-[11px] tabular-nums"
+                              style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}
+                            >
+                              {f.source_media_time_ms}ms
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB 3: RECORDINGS & COLLAPSIBLE UPLOAD */}
+            {activeTab === "media" && (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                    Case recordings
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setUploadDrawerOpen((v) => !v)}
+                    aria-expanded={uploadDrawerOpen}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#1C3F50] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                    style={{
+                      background: "var(--rad-accent-soft)",
+                      color: "var(--rad-accent-text)",
+                      border: "1px solid var(--rad-border-strong)",
+                    }}
+                  >
+                    <Upload size={12} />
+                    <span>{uploadDrawerOpen ? "Close upload" : "Add recording"}</span>
+                  </button>
+                </div>
+
+                {uploadDrawerOpen && caseId && (
+                  <div
+                    className="rounded-xl p-2"
+                    style={{ background: "#F4F4F5", border: "1px solid var(--rad-border)" }}
+                  >
+                    <UploadZone
+                      caseId={caseId}
+                      onSuccess={(a) => {
+                        ws.onAssetUploaded(a);
+                        setUploadDrawerOpen(false);
+                      }}
+                      onValidationFailed={ws.onAssetValidationFailed}
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2">
+                  {ws.assets.map((asset) => {
+                    const isActive = ws.activeAsset?.id === asset.id;
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() => {
+                          ws.setActiveAsset(asset);
+                          setSelectedMoment(null);
+                        }}
+                        aria-pressed={isActive}
+                        className="flex items-center justify-between gap-3 text-left w-full rounded-xl px-3.5 py-3 cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                        style={{
+                          background: isActive ? "var(--rad-surface-elevated)" : "var(--rad-surface)",
+                          border: `1px solid ${isActive ? "var(--rad-accent)" : "var(--rad-border)"}`,
+                        }}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium truncate m-0" style={{ color: "var(--rad-ink)" }}>
+                            {asset.original_filename}
+                          </p>
+                          <p className="text-xs mt-0.5 m-0" style={{ color: "var(--rad-ink-muted)" }}>
+                            {asset.media_status === "validated" ? "Media verified" : "Validation failed"} ·{" "}
+                            {asset.analysis_status === "indexed"
+                              ? "AI indexed"
+                              : asset.analysis_status === "preprocessed_no_ai"
+                                ? "Preprocessed (AI offline)"
+                                : "Not processed"}
+                          </p>
+                        </div>
+                        <span
+                          className="text-xs tabular-nums shrink-0"
+                          style={{ color: "var(--rad-ink-secondary)", fontFamily: "var(--font-mono)" }}
+                        >
+                          {formatDur(asset.duration_seconds)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
-
-          {/* Upload additional recording */}
-          <div className="px-4 py-4">
-            <p
-              className="text-xs font-medium mb-3"
-              style={{ color: "var(--color-ink)", fontFamily: "var(--font-mono)" }}
-            >
-              ADD RECORDING
-            </p>
-            <UploadZone
-              caseId={caseId!}
-              onSuccess={handleUploadSuccess}
-              onValidationFailed={handleUploadValidationFailed}
-            />
-          </div>
-        </div>
+        </aside>
       </div>
     </div>
   );

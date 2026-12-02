@@ -8,7 +8,8 @@ Generated deterministically via FFmpeg (`libx264`, `yuv420p`, `+faststart`, AAC)
 
 | File | Duration | Audio | Visual content & detected scene cuts |
 | --- | --- | --- | --- |
-| `sutryn_sim_procedure_laparoscopic_12s.mp4` | 12.0s | AAC 44.1 kHz | 3 distinct procedural training slates; FFmpeg detects 2 pixel scene transitions: **`4.0s`** (`bright high-luminance`, Y=215) and **`8.0s`** (`dark low-luminance`, Y=46). |
+| `royal_society_microrobot_sim_16s.mp4` | 16.0s | AAC 44.1 kHz | **Realistic surgical micro-robotics simulation excerpt** (surgical phantom head + micro-robotic arm demonstration; zero patient data). **License: CC BY 3.0 — The Royal Society**, excerpted (`03:45–04:01`) from Wikimedia Commons `File:Eye_surgery_with_micro-robots_-_The_Royal_Society.webm`. FFmpeg detects 2 real camera/scene transitions at **`2.08s`** (`2080ms`) and **`12.40s`** (`12400ms`). |
+| `sutryn_sim_procedure_laparoscopic_12s.mp4` | 12.0s | AAC 44.1 kHz | 3 distinct synthetic procedural training slates (test content only — embedded text is NOT clinical intelligence); FFmpeg detects 2 pixel scene transitions: **`4.0s`** (`bright high-luminance`, Y=215) and **`8.0s`** (`dark low-luminance`, Y=46). |
 | `sutryn_sim_procedure_thoracic_10s.mp4` | 10.0s | AAC 44.1 kHz | 2 distinct procedural training slates; FFmpeg detects 1 pixel scene transition: **`6.0s`** (`bright high-luminance`, Y=221); no dark transition. |
 | `sutryn_sim_A_8s.mp4` | 8.0s | AAC 44.1 kHz | Infrastructure testsrc2 color bars (`1280×720`) with second counter. |
 | `sutryn_sim_B_15s.mp4` | 15.0s | AAC 44.1 kHz | Infrastructure testsrc2 color bars (`854×480`). |
