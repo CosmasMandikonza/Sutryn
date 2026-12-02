@@ -4,19 +4,10 @@ export function LandingPage() {
   return (
     <div
       className="flex flex-col justify-center min-h-[calc(100vh-3rem)] text-center"
-      style={{ background: "var(--color-canvas)", overflowX: "hidden" }}
+      style={{ background: "var(--color-canvas)" }}
     >
       {/* Inner container: bounded, centered, padding prevents edge-to-edge text */}
-      <div
-        style={{
-          width: "100%",
-          maxWidth: "640px",
-          margin: "0 auto",
-          padding: "2rem 1.5rem",
-          boxSizing: "border-box",
-          overflow: "hidden",
-        }}
-      >
+      <div className="w-full max-w-[640px] mx-auto px-5 sm:px-6 py-8">
         {/* Wordmark */}
         <p
           className="text-xs tracking-widest mb-8 opacity-50"
@@ -31,14 +22,13 @@ export function LandingPage() {
           style={{
             fontFamily: "var(--font-display)",
             fontStyle: "italic",
-            fontSize: "clamp(1.5rem, 5vw, 4.5rem)",
+            fontSize: "clamp(1.75rem, 6vw, 4.5rem)",
             color: "var(--color-ink)",
             letterSpacing: "-0.02em",
             overflowWrap: "break-word",
-            wordBreak: "break-word",
           }}
         >
-          The operating room's<br />second sight.
+          The operating room&apos;s<br />second sight.
         </h1>
 
         <p
@@ -54,10 +44,7 @@ export function LandingPage() {
         </p>
 
         {/* CTA */}
-        <div
-          className="flex gap-3 justify-center"
-          style={{ flexWrap: "wrap" }}
-        >
+        <div className="flex flex-wrap gap-3 justify-center">
           <Link
             to="/cases"
             className="px-5 py-2.5 rounded-lg text-sm font-medium"
@@ -84,7 +71,7 @@ export function LandingPage() {
         </div>
 
         {/* Capability labels */}
-        <div className="flex gap-8 justify-center mt-16 opacity-40">
+        <div className="flex flex-wrap gap-x-6 gap-y-2 sm:gap-8 justify-center mt-14 sm:mt-16 opacity-40">
           {["SIGHT", "MEMORY", "SENTINEL"].map((cap) => (
             <span
               key={cap}
@@ -98,13 +85,13 @@ export function LandingPage() {
 
         {/* Simulation + security boundary notice */}
         <p
-          className="mt-8 text-xs opacity-30"
+          className="mt-8 text-xs opacity-40"
           style={{ fontFamily: "var(--font-mono)", color: "var(--color-ink)" }}
         >
           SIMULATION — development prototype — not for clinical use
         </p>
         <p
-          className="mt-2 text-xs opacity-20"
+          className="mt-2 text-xs opacity-30"
           style={{ fontFamily: "var(--font-mono)", color: "var(--color-ink)" }}
         >
           No authentication. Local development only. Do not upload real patient data.

@@ -20,16 +20,34 @@ function formatDuration(seconds: number | null): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-function statusBadge(status: VideoAsset["status"]): { label: string; color: string } {
-  switch (status) {
+function mediaStatusBadge(asset: VideoAsset): { label: string; color: string } {
+  switch (asset.media_status) {
     case "queued":
       return { label: "QUEUED", color: "var(--color-warning)" };
-    case "processing":
-      return { label: "PROCESSING", color: "var(--color-accent)" };
-    case "ready":
-      return { label: "READY", color: "var(--color-success)" };
+    case "validating":
+      return { label: "VALIDATING", color: "var(--color-accent)" };
+    case "validated":
+      return { label: "MEDIA VALIDATED", color: "var(--color-success)" };
     case "failed":
-      return { label: "FAILED", color: "var(--color-error)" };
+      return { label: "VALIDATION FAILED", color: "var(--color-error)" };
+  }
+}
+
+function analysisStatusBadge(status: VideoAsset["analysis_status"]): { label: string; color: string } {
+  switch (status) {
+    case "indexed":
+      return { label: "INDEXED", color: "var(--color-success)" };
+    case "processing":
+      return { label: "INDEXING", color: "var(--color-accent)" };
+    case "queued":
+      return { label: "INDEX QUEUED", color: "var(--color-warning)" };
+    case "failed":
+      return { label: "INDEX FAILED", color: "var(--color-error)" };
+    case "not_configured":
+      return { label: "NOT CONFIGURED", color: "var(--color-ink-muted)" };
+    case "not_indexed":
+    default:
+      return { label: "NOT INDEXED", color: "var(--color-ink-muted)" };
   }
 }
 
@@ -69,6 +87,11 @@ export function WorkspacePage() {
   function handleUploadSuccess(asset: VideoAsset, _streamUrl: string) {
     setAssets((prev) => [asset, ...prev]);
     setActiveAsset(asset);
+  }
+
+  function handleUploadValidationFailed(asset: VideoAsset) {
+    // Keep recordings list truthful with persisted backend state, without claiming playback success
+    setAssets((prev) => [asset, ...prev]);
   }
 
   // ----------------------------------------------------------------
@@ -124,13 +147,13 @@ export function WorkspacePage() {
   // Workspace layout
   // ----------------------------------------------------------------
   return (
-    <div className="flex flex-col h-[calc(100vh-3rem)] overflow-hidden">
+    <div className="flex flex-col min-h-[calc(100vh-3rem)] md:h-[calc(100vh-3rem)] md:overflow-hidden">
       {/* Top strip */}
       <div
-        className="flex items-center justify-between px-5 py-2.5 border-b shrink-0"
+        className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2.5 border-b shrink-0"
         style={{ borderColor: "var(--color-divider)", background: "var(--color-surface)" }}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <Link
             to="/cases"
             className="text-xs shrink-0"
@@ -139,12 +162,12 @@ export function WorkspacePage() {
             ← Cases
           </Link>
           <span style={{ color: "var(--color-divider)" }} aria-hidden="true">│</span>
-          <span className="text-sm font-medium truncate" style={{ color: "var(--color-ink)" }}>
+          <span className="text-sm font-medium truncate min-w-0" style={{ color: "var(--color-ink)" }}>
             {caseData.title}
           </span>
           {caseData.procedure_type && (
             <span
-              className="text-xs px-2 py-0.5 rounded shrink-0"
+              className="text-xs px-2 py-0.5 rounded shrink-0 max-w-[140px] truncate"
               style={{
                 background: "var(--color-divider)",
                 color: "var(--color-ink-secondary)",
@@ -165,31 +188,31 @@ export function WorkspacePage() {
       </div>
 
       {/* Main workspace: video + right panel
-          On mobile (<640px): stacked vertically (video above, panel below)
-          On desktop: side-by-side */}
-      <div className="flex flex-1 overflow-hidden" style={{ flexDirection: "row" }}>
+          On mobile (<768px): stacked vertically (video full-width above, panel below)
+          On desktop (>=768px): side-by-side */}
+      <div className="flex flex-col md:flex-row flex-1 md:overflow-hidden">
         {/* Left: video area */}
         <div
-          className="flex flex-col overflow-y-auto p-4 gap-4"
-          style={{ background: "var(--color-stage)", minWidth: 0, flex: "1 1 0" }}
+          className="flex flex-col md:overflow-y-auto p-4 gap-4 min-w-0 flex-1"
+          style={{ background: "var(--color-stage)" }}
         >
           {activeAsset ? (
             <>
               {/* Show failed state clearly instead of attempting playback */}
               {activeAsset.status === "failed" ? (
                 <div
-                  className="rounded-lg p-6 text-sm text-center"
+                  className="rounded-lg p-5 sm:p-6 text-sm text-center"
                   style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)" }}
                   role="alert"
                 >
                   <p className="font-medium mb-1" style={{ color: "var(--color-error)", fontFamily: "var(--font-mono)" }}>
                     VALIDATION FAILED — NOT PLAYABLE
                   </p>
-                  <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
+                  <p className="text-xs break-words" style={{ color: "var(--color-ink-muted)" }}>
                     {activeAsset.error_message ?? "This file could not be validated as playable video."}
                   </p>
-                  <p className="text-xs mt-2 opacity-50" style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}>
-                    File saved for diagnostics — upload a supported MP4, WebM, MOV, or AVI recording.
+                  <p className="text-xs mt-2 opacity-60 break-words" style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}>
+                    File saved for diagnostics — upload an MP4 (H.264/AAC) or WebM (VP8/VP9) recording for guaranteed browser playback.
                   </p>
                 </div>
               ) : (
@@ -199,38 +222,48 @@ export function WorkspacePage() {
                   className="w-full"
                 />
               )}
-              {/* Asset metadata bar */}
+              {/* Asset metadata bar — explicitly separates media validation from future AI indexing */}
               <div
-                className="flex gap-5 flex-wrap px-1"
+                className="flex gap-x-5 gap-y-3 flex-wrap px-1"
                 style={{ fontFamily: "var(--font-mono)" }}
               >
                 {[
-                  { label: "FILE", value: activeAsset.original_filename },
+                  { label: "FILE", value: activeAsset.original_filename, breakAll: true },
                   { label: "SIZE", value: formatBytes(activeAsset.size_bytes) },
                   { label: "DURATION", value: formatDuration(activeAsset.duration_seconds) },
                   {
-                    label: "STATUS",
-                    value: statusBadge(activeAsset.status).label,
-                    color: statusBadge(activeAsset.status).color,
+                    label: "MEDIA",
+                    value: mediaStatusBadge(activeAsset).label,
+                    color: mediaStatusBadge(activeAsset).color,
                   },
-                ].map(({ label, value, color }) => (
-                  <div key={label} className="flex flex-col gap-0.5">
+                  {
+                    label: "AI INDEX",
+                    value: analysisStatusBadge(activeAsset.analysis_status).label,
+                    color: analysisStatusBadge(activeAsset.analysis_status).color,
+                  },
+                ].map(({ label, value, color, breakAll }) => (
+                  <div key={label} className="flex flex-col gap-0.5 min-w-0 max-w-full">
                     <span className="text-xs" style={{ color: "var(--color-ink-muted)" }}>{label}</span>
-                    <span className="text-xs" style={{ color: color ?? "var(--color-ink-muted)" }}>{value}</span>
+                    <span
+                      className={breakAll ? "text-xs break-all" : "text-xs"}
+                      style={{ color: color ?? "var(--color-ink-muted)" }}
+                    >
+                      {value}
+                    </span>
                   </div>
                 ))}
               </div>
 
               {/* Future panels placeholder */}
               <div
-                className="mt-2 rounded-lg px-5 py-4 text-xs text-center opacity-30"
+                className="mt-2 rounded-lg px-4 py-4 text-xs text-center opacity-50"
                 style={{
                   border: "1px dashed var(--color-divider)",
                   color: "var(--color-ink-muted)",
                   fontFamily: "var(--font-mono)",
                 }}
               >
-                SIGHT · MEMORY · SENTINEL — available in Issues #6–#10
+                AI OBSERVATIONS &amp; INDEXING NOT STARTED — Sight, Memory &amp; Sentinel arrive in Issues #6–#10
               </div>
             </>
           ) : (
@@ -240,19 +273,18 @@ export function WorkspacePage() {
                 No recording selected
               </p>
               <p className="text-xs" style={{ color: "var(--color-ink-muted)" }}>
-                Upload a recording or select one from the right panel.
+                Upload a recording or select one from the recordings panel.
               </p>
             </div>
           )}
         </div>
 
-        {/* Right: evidence/asset panel */}
+        {/* Right (desktop) / Bottom (mobile): recordings & upload panel */}
         <div
-          className="flex flex-col shrink-0 border-l overflow-y-auto"
+          className="flex flex-col w-full md:w-[clamp(260px,28vw,320px)] md:shrink-0 border-t md:border-t-0 md:border-l md:overflow-y-auto min-w-0"
           style={{
             borderColor: "var(--color-divider)",
             background: "var(--color-canvas)",
-            width: "clamp(260px, 28vw, 320px)",
           }}
         >
           {/* Recordings section */}
@@ -271,13 +303,14 @@ export function WorkspacePage() {
             ) : (
               <div className="flex flex-col gap-2">
                 {assets.map((asset) => {
-                  const badge = statusBadge(asset.status);
+                  const mediaBadge = mediaStatusBadge(asset);
+                  const aiBadge = analysisStatusBadge(asset.analysis_status);
                   const isActive = activeAsset?.id === asset.id;
                   return (
                     <button
                       key={asset.id}
                       onClick={() => setActiveAsset(asset)}
-                      className="flex flex-col gap-1 text-left w-full rounded-lg px-3 py-2.5 transition-colors"
+                      className="flex flex-col gap-1 text-left w-full min-w-0 rounded-lg px-3 py-2.5 transition-colors"
                       style={{
                         background: isActive ? "var(--color-surface)" : "transparent",
                         border: `1px solid ${isActive ? "var(--color-accent)" : "var(--color-divider)"}`,
@@ -286,23 +319,29 @@ export function WorkspacePage() {
                       aria-pressed={isActive}
                       aria-label={`Select recording: ${asset.original_filename}`}
                     >
-                      <span className="text-xs font-medium truncate block" style={{ color: "var(--color-ink)" }}>
+                      <span className="text-xs font-medium truncate block w-full" style={{ color: "var(--color-ink)" }}>
                         {asset.original_filename}
                       </span>
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-2 w-full">
                         <span
-                          className="text-xs"
-                          style={{ color: badge.color, fontFamily: "var(--font-mono)" }}
+                          className="text-xs truncate"
+                          style={{ color: mediaBadge.color, fontFamily: "var(--font-mono)" }}
                         >
-                          {badge.label}
+                          {mediaBadge.label}
                         </span>
                         <span
-                          className="text-xs tabular-nums"
+                          className="text-xs tabular-nums shrink-0"
                           style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}
                         >
                           {formatBytes(asset.size_bytes)}
                         </span>
                       </div>
+                      <span
+                        className="text-[11px] opacity-75"
+                        style={{ color: aiBadge.color, fontFamily: "var(--font-mono)" }}
+                      >
+                        AI: {aiBadge.label}
+                      </span>
                     </button>
                   );
                 })}
@@ -318,7 +357,11 @@ export function WorkspacePage() {
             >
               ADD RECORDING
             </p>
-            <UploadZone caseId={caseId!} onSuccess={handleUploadSuccess} />
+            <UploadZone
+              caseId={caseId!}
+              onSuccess={handleUploadSuccess}
+              onValidationFailed={handleUploadValidationFailed}
+            />
           </div>
         </div>
       </div>

@@ -41,8 +41,16 @@ from app.services.storage import (
 )
 
 
+_MEDIA_STATUS_MAP = {
+    "queued": "queued",
+    "processing": "validating",
+    "ready": "validated",
+    "failed": "failed",
+}
+
+
 def _asset_to_read(asset: VideoAsset) -> VideoAssetRead:
-    """Build a VideoAssetRead (with computed stream_url) from a DB VideoAsset."""
+    """Build a VideoAssetRead (with computed stream_url and explicit media/analysis status)."""
     return VideoAssetRead(
         id=asset.id,
         case_id=asset.case_id,
@@ -51,6 +59,8 @@ def _asset_to_read(asset: VideoAsset) -> VideoAssetRead:
         size_bytes=asset.size_bytes,
         duration_seconds=asset.duration_seconds,
         status=asset.status,
+        media_status=_MEDIA_STATUS_MAP.get(asset.status, asset.status),
+        analysis_status="not_indexed",
         error_message=asset.error_message,
         stream_url=f"/media/{asset.relative_path}",
         created_at=asset.created_at,

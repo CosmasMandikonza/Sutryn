@@ -53,13 +53,13 @@ export function VideoPlayer({ src, title, className }: VideoPlayerProps) {
 
   return (
     <div
-      className={clsx("rounded-lg overflow-hidden flex flex-col", className)}
+      className={clsx("rounded-lg overflow-hidden flex flex-col shrink-0", className)}
       style={{ background: "var(--color-stage)" }}
       role="region"
       aria-label={title ?? "Video player"}
     >
       {/* Video element */}
-      <div className="relative aspect-video bg-black">
+      <div className="relative aspect-video max-h-[58vh] w-full bg-black">
         {loading && !error && (
           <div className="absolute inset-0 flex items-center justify-center">
             <span className="text-xs" style={{ color: "var(--color-ink-muted)", fontFamily: "var(--font-mono)" }}>
@@ -84,6 +84,7 @@ export function VideoPlayer({ src, title, className }: VideoPlayerProps) {
             setLoading(false);
           }}
           onTimeUpdate={(e) => setCurrentTime((e.target as HTMLVideoElement).currentTime)}
+          onSeeked={(e) => setCurrentTime((e.target as HTMLVideoElement).currentTime)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}

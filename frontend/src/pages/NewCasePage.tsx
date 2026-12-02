@@ -53,7 +53,7 @@ export function NewCasePage() {
   }
 
   return (
-    <div className="max-w-xl mx-auto px-6 py-10">
+    <div className="max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
       {/* Back */}
       <button
         onClick={() => navigate("/cases")}
@@ -231,7 +231,8 @@ export function NewCasePage() {
         <div className="flex flex-col gap-4">
           <p className="text-sm" style={{ color: "var(--color-ink-secondary)" }}>
             Upload a supported surgical simulation video. No hardcoded filenames —
-            any MP4, WebM, MOV, or AVI file will work.
+            for guaranteed browser playback use MP4 (H.264/AAC) or WebM (VP8/VP9).
+            MOV, AVI, HEVC, and AV1 files are validated by FFprobe but depend on browser codec support.
           </p>
           <UploadZone caseId={caseId} onSuccess={handleUploadSuccess} />
 

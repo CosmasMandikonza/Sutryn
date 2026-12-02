@@ -54,7 +54,11 @@ class VideoAssetRead(BaseModel):
     mime_type: str
     size_bytes: int
     duration_seconds: Optional[float]
+    # Backwards-compatible media status ("queued" | "processing" | "ready" | "failed")
     status: str
+    # Explicit separation between media-file validation and future AI indexing (Issues #6/#7)
+    media_status: str
+    analysis_status: str
     error_message: Optional[str]
     # Computed at serialization time — not stored in DB
     stream_url: str

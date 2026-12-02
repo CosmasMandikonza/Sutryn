@@ -5,10 +5,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div
       className="min-h-screen flex flex-col"
-      style={{ background: "var(--color-canvas)", overflowX: "hidden", maxWidth: "100vw" }}
+      style={{ background: "var(--color-canvas)" }}
     >
       <TopNav />
-      <main className="flex-1 overflow-x-hidden">{children}</main>
+      <main className="flex-1 min-w-0">{children}</main>
     </div>
   );
 }
@@ -18,13 +18,10 @@ function TopNav() {
 
   return (
     <nav
-      className="flex items-center h-12 border-b"
+      className="flex items-center h-12 border-b w-full px-4 sm:px-5 gap-3 sm:gap-4"
       style={{
         borderColor: "var(--color-divider)",
         background: "var(--color-surface)",
-        padding: "0 1.25rem",
-        gap: "1rem",
-        overflow: "hidden",
       }}
     >
       <Link

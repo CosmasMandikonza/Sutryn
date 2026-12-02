@@ -67,10 +67,10 @@ export function CasesPage() {
   }, []);
 
   return (
-    <div className="max-w-3xl mx-auto px-6 py-10">
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
       {/* Header */}
-      <div className="flex items-start justify-between mb-8 gap-4">
-        <div>
+      <div className="flex flex-wrap items-start justify-between mb-8 gap-3">
+        <div className="min-w-0">
           <h1
             className="text-2xl font-semibold leading-tight"
             style={{ color: "var(--color-ink)", fontFamily: "var(--font-display)" }}

@@ -35,9 +35,18 @@ class MediaInfo:
     height: int
     has_audio: bool
     audio_codec: str | None
+    browser_verified: bool = True
 
 
-_SUPPORTED_VIDEO_CODECS = {"h264", "h265", "hevc", "vp8", "vp9", "av1", "mpeg4", "theora"}
+# Guaranteed HTML5 <video> decode across Chromium, Firefox, Safari, and Edge.
+# See docs/MEDIA_CODECS.md for container/codec playback guarantees and transcoding guidance.
+_BROWSER_VERIFIED_VIDEO_CODECS = {"h264", "vp8", "vp9"}
+
+# Accepted by FFprobe validation when structurally valid, but HTML5 browser playback
+# depends on browser/OS codec support (e.g. H.265/HEVC, AV1, MPEG-4).
+_BEST_EFFORT_VIDEO_CODECS = {"h265", "hevc", "av1", "mpeg4", "theora"}
+
+_SUPPORTED_VIDEO_CODECS = _BROWSER_VERIFIED_VIDEO_CODECS | _BEST_EFFORT_VIDEO_CODECS
 
 
 def _ffprobe_path() -> str:
@@ -143,4 +152,5 @@ def validate_media_file(file_path: str | Path) -> MediaInfo:
         height=height,
         has_audio=has_audio,
         audio_codec=audio_codec,
+        browser_verified=codec in _BROWSER_VERIFIED_VIDEO_CODECS,
     )

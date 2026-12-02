@@ -63,9 +63,10 @@ Implementation of application code is planned for IBM Bob after meeting prerequi
 
 ## Product and design references
 
+- [Supported video formats and browser codecs](docs/MEDIA_CODECS.md) — browser-verified vs. FFprobe-accepted codecs and FFmpeg transcoding command
 - [Founding product thesis in Notion](https://app.notion.com/p/41e011921112817487aecde6d0dd5430)
 - [Red-team stress test in Notion](https://app.notion.com/p/42401192111281d2aecfcf473513dba2)
 - [Mosaic Intelligence](https://mosaicintelligence.xyz/) — inspiration for editorial medical storytelling (do not copy)
 - [ORION reference project](https://cloud.google.com/blog/topics/developers-practitioners/winners-and-highlights-of-the-gemini-live-agent-challenge) — study successful real-time voice, VideoDB and anatomy patterns; implementation reuse subject to permitted rights
 
-**What is implemented today?** Repository planning artifacts only. Actual app code, live integrations, tests, and visual QA are pending issue execution.
+**What is implemented today?** On branch `feature/sut-04-05-case-upload-foundation` (PR #19): FastAPI + SQLModel SQLite case/asset CRUD, bounded chunked video upload, FFprobe media validation (`media_status` distinct from future `analysis_status`), HTTP 206 byte-range streaming, and React/Vite routes (`/`, `/cases`, `/cases/new`, `/cases/:caseId`). Local simulation-only development server (no authentication — never upload real patient data). Multimodal AI processing (#6) and VideoDB memory search (#7) are not yet implemented. Original Milestone 1 implementation was built with IBM Bob; final PR #19 corrections and browser verification were completed with Z.ai after IBM Bob trial credits ended.

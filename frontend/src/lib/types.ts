@@ -20,6 +20,10 @@ export interface VideoAsset {
   size_bytes: number;
   duration_seconds: number | null;
   status: "queued" | "processing" | "ready" | "failed";
+  /** Explicit media-file validation state (distinct from AI indexing). */
+  media_status: "queued" | "validating" | "validated" | "failed";
+  /** Explicit AI / VideoDB indexing state (populated in Issues #6/#7). */
+  analysis_status: "not_indexed" | "queued" | "processing" | "indexed" | "failed" | "not_configured";
   error_message: string | null;
   /** Computed by backend: /media/{case_id}/{stored_filename} */
   stream_url: string;

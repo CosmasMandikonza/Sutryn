@@ -31,13 +31,15 @@ def _upload(client, case_id: str, filename: str = "sim_a.mp4", data: bytes | Non
 # ---------------------------------------------------------------------------
 
 def test_upload_real_video_a(client):
-    """Real playable video → status=ready, duration extracted."""
+    """Real playable video → status=ready, media_status=validated, analysis_status=not_indexed, duration extracted."""
     case = _create_case(client)
     resp = _upload(client, case["id"], filename="sutryn_sim_A_8s.mp4", data=read_video_a())
     assert resp.status_code == 201
     body = resp.json()
     asset = body["asset"]
     assert asset["status"] == "ready", f"Expected ready, got: {asset['status']} / {asset.get('error_message')}"
+    assert asset["media_status"] == "validated"
+    assert asset["analysis_status"] == "not_indexed"
     # Duration should be ~8 seconds (allow ±1s tolerance)
     assert asset["duration_seconds"] is not None
     assert 7.0 <= asset["duration_seconds"] <= 9.0, f"Unexpected duration: {asset['duration_seconds']}"
@@ -174,6 +176,8 @@ def test_upload_fake_mp4_header_fails_validation(client):
     assert resp.status_code == 201
     asset = resp.json()["asset"]
     assert asset["status"] == "failed", f"Expected failed, got: {asset['status']}"
+    assert asset["media_status"] == "failed"
+    assert asset["analysis_status"] == "not_indexed"
     assert asset["error_message"] is not None
     assert asset["duration_seconds"] is None
 
@@ -233,3 +237,48 @@ def test_stream_url_for_missing_file_returns_404(client, tmp_path):
     missing_resp = client.get(stream_url)
     assert missing_resp.status_code == 404
     assert missing_resp.json()["detail"]["code"] == "NOT_FOUND"
+
+
+# ---------------------------------------------------------------------------
+# Oversized upload — HTTP 413 and no partial file on disk
+# ---------------------------------------------------------------------------
+
+def test_oversized_upload_returns_413_and_no_partial_file(client, monkeypatch, tmp_path):
+    """
+    When an upload exceeds MAX_UPLOAD_BYTES:
+    - Backend must return HTTP 413
+    - No partial file must remain on disk after the rejection
+    - No misleading asset record must be created in the database
+    """
+    from pathlib import Path
+    from app.config import get_settings
+
+    # Lower the size limit to 512 bytes for this test
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", "512")
+    get_settings.cache_clear()
+
+    try:
+        case = _create_case(client)
+
+        # Create a file larger than 512 bytes (use real video data = 225 KB >> 512 B)
+        oversized_data = read_video_a()
+        assert len(oversized_data) > 512, "Test setup: video must be larger than 512 bytes"
+
+        resp = _upload(client, case["id"], filename="oversized.mp4", data=oversized_data)
+        assert resp.status_code == 413, f"Expected 413, got {resp.status_code}: {resp.text}"
+        assert resp.json()["detail"]["code"] == "FILE_TOO_LARGE"
+
+        # Verify no partial file remains on disk
+        settings = get_settings()
+        case_media_dir = Path(settings.media_local_dir) / case["id"]
+        if case_media_dir.exists():
+            leftover_files = list(case_media_dir.iterdir())
+            assert len(leftover_files) == 0, (
+                f"Partial file(s) left on disk after 413 rejection: {leftover_files}"
+            )
+
+        # Verify no misleading asset record was persisted
+        assets = client.get(f"/api/cases/{case['id']}/assets").json()
+        assert assets == [], f"Expected no asset records after 413 rejection, got: {assets}"
+    finally:
+        get_settings.cache_clear()
