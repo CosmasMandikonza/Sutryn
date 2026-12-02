@@ -24,6 +24,7 @@ Truthfulness invariants:
 """
 
 import json
+import math
 import re
 import time
 from abc import ABC, abstractmethod
@@ -182,22 +183,35 @@ def ensure_memory_fts_table(session: Session) -> None:
     session.commit()
 
 
-def _build_fts_match_expression(raw_query: str) -> str | None:
+_STOP_WORDS = {
+    "the", "a", "an", "is", "are", "was", "were", "when", "did", "does", "do",
+    "show", "me", "find", "get", "see", "moment", "moments", "time", "where",
+    "in", "of", "to", "at", "on", "for", "with", "that", "this", "from", "and", "or",
+}
+
+
+def _extract_query_tokens(raw_query: str) -> list[str]:
+    tokens = [t.lower() for t in _TOKEN_RE.findall(raw_query)]
+    if not tokens:
+        return []
+    meaningful = [t for t in tokens if t not in _STOP_WORDS and len(t) >= 2]
+    terms = meaningful if meaningful else tokens
+    return list(dict.fromkeys(terms))[:12]
+
+
+def _build_fts_match_expression(raw_query: str, operator: Literal["AND", "OR"] = "AND") -> str | None:
     """
     Convert arbitrary user text into a safe FTS5 MATCH expression.
 
-    Uses strict AND semantics across meaningful non-stopword tokens so queries
-    like 'dark low-luminance' never false-match 'bright high-luminance' on a
-    single shared word.
+    - `operator="AND"` enforces strict precision across all meaningful tokens.
+    - `operator="OR"` is used ONLY as a controlled secondary pass for natural-language
+      sentences (>= 4 meaningful tokens) paired with a >= 2 distinct token overlap check.
     """
-    stop = {"the", "a", "an", "is", "are", "was", "were", "when", "did", "show", "me", "in", "of", "to", "at", "on", "for"}
-    tokens = [t.lower() for t in _TOKEN_RE.findall(raw_query)]
-    if not tokens:
+    unique = _extract_query_tokens(raw_query)
+    if not unique:
         return None
-    meaningful = [t for t in tokens if t not in stop and len(t) >= 2]
-    terms = meaningful if meaningful else tokens
-    unique = list(dict.fromkeys(terms))[:12]
-    return " ".join(f'"{t}"' for t in unique)
+    joiner = " " if operator == "AND" else " OR "
+    return joiner.join(f'"{t}"' for t in unique)
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +284,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
 
                 model_meta = obs.provider
                 uncertainty_note = ""
+                searchable_parts = [obs.summary]
                 if obs.metadata_json:
                     try:
                         meta = json.loads(obs.metadata_json)
@@ -278,8 +293,18 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
                                 model_meta = f"{obs.provider}/{meta['model']}"
                             if meta.get("uncertainty_note"):
                                 uncertainty_note = str(meta["uncertainty_note"])
+                            for list_key in ("visible_instruments", "visible_actions"):
+                                vals = meta.get(list_key)
+                                if isinstance(vals, list):
+                                    searchable_parts.extend(str(v) for v in vals if v)
+                            for str_key in ("anatomical_context", "supported_event_label"):
+                                val = meta.get(str_key)
+                                if val and str(val).lower() not in ("not_visible", "uncertain"):
+                                    searchable_parts.append(str(val))
                     except json.JSONDecodeError:
                         pass
+
+                indexed_content = " ".join(dict.fromkeys(p.strip() for p in searchable_parts if p and p.strip()))
 
                 self._session.exec(  # type: ignore[arg-type]
                     text(
@@ -306,7 +331,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
                         model_meta=model_meta,
                         artifact_path=obs.artifact_relative_path or "",
                         uncertainty=uncertainty_note,
-                        content=obs.summary,
+                        content=indexed_content,
                     )
                 )
 
@@ -357,7 +382,8 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
                 ),
             )
 
-        match_expr = _build_fts_match_expression(query)
+        query_tokens = _extract_query_tokens(query)
+        match_expr = _build_fts_match_expression(query, operator="AND")
         if not match_expr:
             return MemorySearchResult(
                 case_id=case_id,
@@ -377,31 +403,46 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             allowed_mods = INDEXABLE_MODALITIES
 
         mod_placeholders = ", ".join(f":m{i}" for i in range(len(allowed_mods)))
-        params: dict[str, object] = {
+        base_params: dict[str, object] = {
             "cid": str(case_id),
-            "q": match_expr,
             "lim": max(1, min(limit, 50)),
         }
         for i, m in enumerate(allowed_mods):
-            params[f"m{i}"] = m
+            base_params[f"m{i}"] = m
 
-        rows = self._session.exec(  # type: ignore[arg-type]
-            text(
-                f"""
-                SELECT
-                    observation_id, case_id, asset_id, modality,
-                    start_ms, end_ms, provider, model_metadata,
-                    artifact_relative_path, uncertainty_note, content,
-                    bm25(memory_fts) AS rank
-                FROM memory_fts
-                WHERE memory_fts MATCH :q
-                  AND case_id = :cid
-                  AND modality IN ({mod_placeholders})
-                ORDER BY rank ASC, CAST(start_ms AS INTEGER) ASC
-                LIMIT :lim
-                """
-            ).bindparams(**params)
-        ).all()
+        fts_sql = text(
+            f"""
+            SELECT
+                observation_id, case_id, asset_id, modality,
+                start_ms, end_ms, provider, model_metadata,
+                artifact_relative_path, uncertainty_note, content,
+                bm25(memory_fts) AS rank
+            FROM memory_fts
+            WHERE memory_fts MATCH :q
+              AND case_id = :cid
+              AND modality IN ({mod_placeholders})
+            ORDER BY rank ASC, CAST(start_ms AS INTEGER) ASC
+            LIMIT :lim
+            """
+        )
+
+        rows = self._session.exec(fts_sql.bindparams(q=match_expr, **base_params)).all()  # type: ignore[arg-type]
+
+        # Natural-language fallback ONLY for sentences with >= 4 meaningful tokens,
+        # requiring at least 60% of distinct meaningful query tokens (min 3 for 5-token
+        # sentences) so unrelated negative phrasing never triggers false positives.
+        if not rows and len(query_tokens) >= 4:
+            or_expr = _build_fts_match_expression(query, operator="OR")
+            if or_expr:
+                min_overlap = max(2, math.ceil(len(query_tokens) * 0.6))
+                candidate_rows = self._session.exec(fts_sql.bindparams(q=or_expr, **base_params)).all()  # type: ignore[arg-type]
+                filtered = []
+                for r in candidate_rows:
+                    doc_lower = str(r[10]).lower()
+                    matched_terms = sum(1 for tok in query_tokens if tok[:4] in doc_lower)
+                    if matched_terms >= min_overlap:
+                        filtered.append(r)
+                rows = filtered
 
         if not rows:
             return MemorySearchResult(

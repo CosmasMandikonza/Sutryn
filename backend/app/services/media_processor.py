@@ -519,7 +519,10 @@ def run_processing_job(
 
             # Only persist AI observations if a real provider actually returned them
             frame_by_ts = {env.source_media_time_ms: env for env in extracted_envelopes}
+            has_transcript_segments = False
             for ai_obs in inference_result.observations:
+                if ai_obs.modality == "transcript_segment":
+                    has_transcript_segments = True
                 matched_env = frame_by_ts.get(ai_obs.source_media_time_ms)
                 session.add(
                     MediaObservation(
@@ -539,6 +542,10 @@ def run_processing_job(
                             {
                                 "model": ai_obs.model_name or inference_result.model_name or inference_result.provider,
                                 "model_generated": True,
+                                "visible_instruments": ai_obs.visible_instruments,
+                                "visible_actions": ai_obs.visible_actions,
+                                "anatomical_context": ai_obs.anatomical_context,
+                                "supported_event_label": ai_obs.supported_event_label,
                                 "uncertainty_note": ai_obs.uncertainty_note,
                                 "confidence_note": ai_obs.confidence_note,
                                 "relevance_is_not_truth": True,
@@ -547,6 +554,9 @@ def run_processing_job(
                         ),
                     )
                 )
+
+            if has_transcript_segments:
+                job.transcript_status = "transcribed"
 
             job.status = "completed"
             job.current_step = "completed"
