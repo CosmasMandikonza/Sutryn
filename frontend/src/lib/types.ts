@@ -33,6 +33,12 @@ export interface VideoAsset {
     | "unsupported"
     | "not_configured";
   error_message: string | null;
+  /** Explicit recording provenance & licensing metadata (persisted in DB, never inferred from filename). */
+  source_attribution: string | null;
+  source_license: string | null;
+  source_url: string | null;
+  source_notes: string | null;
+  license_review_status: "verified" | "pending_review" | "synthetic_internal" | "unknown" | null;
   /** Computed by backend: /media/{case_id}/{stored_filename} */
   stream_url: string;
   created_at: string;

@@ -31,6 +31,13 @@ Before uploading non-H.264 recordings, transcode to browser-verified `yuv420p` H
 - **Original source URL:** https://www.youtube.com/watch?v=I_5zt_JoOMM
 - **Wikimedia Commons page:** https://commons.wikimedia.org/wiki/File:Eye_surgery_with_micro-robots_-_The_Royal_Society.webm (uploaded via `video2commons` by `Prototyperspective`)
 - **Stated license:** Creative Commons Attribution 3.0 Unported (`CC BY 3.0`) — https://creativecommons.org/licenses/by/3.0
-- **License-review status (verified December 2, 2026):** The Wikimedia Commons file currently carries the `{{LicenseReview}}` template (**pending admin confirmation** of the original YouTube CC-BY license). Treat this fixture as **pending independent license-review verification** prior to public/commercial redistribution.
+- **License-review status (verified December 2, 2026):** The Wikimedia Commons file currently carries the `{{LicenseReview}}` template (**pending admin confirmation** of the original YouTube CC-BY license). Therefore `test_data/royal_society_microrobot_sim_16s.mp4` is **gitignored and NOT redistributed in this public repository** until independent license confirmation is complete. Recording attribution and review status are persisted explicitly in SQLite (`source_attribution`, `source_license`, `source_url`, `source_notes`, `license_review_status`) rather than inferred from filenames.
+- **Local reproduction command (if authorized for local evaluation):**
+  ```bash
+  ffmpeg -y -ss 00:03:45 -t 16 \
+    -i "https://upload.wikimedia.org/wikipedia/commons/c/c8/Eye_surgery_with_micro-robots_-_The_Royal_Society.webm" \
+    -vf "scale=1280:-2" -c:v libx264 -pix_fmt yuv420p -profile:v main -crf 28 \
+    -movflags +faststart -c:a aac -b:a 64k test_data/royal_society_microrobot_sim_16s.mp4
+  ```
 - **Modifications made:** Trimmed to a 16.0-second excerpt (`03:45–04:01`), scaled to `1280×720`, and transcoded from WebM to H.264 Main (`avc1.4d401f`, `yuv420p`, `25 fps`, `-movflags +faststart`) + AAC-LC (`mp4a.40.2`, `48 kHz` stereo) for HTML5 playback testing.
 - **Truthful scope:** Ophthalmic phantom and micro-robotics **educational demonstration** — contains no patient footage, is not an intraoperative surgical procedure, and does not demonstrate clinical AI inference.

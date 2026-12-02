@@ -135,6 +135,22 @@ export const assetsApi = {
     });
   },
 
+  updateProvenance: (
+    caseId: string,
+    assetId: string,
+    payload: {
+      source_attribution?: string | null;
+      source_license?: string | null;
+      source_url?: string | null;
+      source_notes?: string | null;
+      license_review_status?: "verified" | "pending_review" | "synthetic_internal" | "unknown" | null;
+    },
+  ): Promise<VideoAsset> =>
+    request(`/api/cases/${caseId}/assets/${assetId}/provenance`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
   delete: (caseId: string, assetId: string): Promise<void> =>
     request(`/api/cases/${caseId}/assets/${assetId}`, { method: "DELETE", headers: {} }),
 };

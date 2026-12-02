@@ -103,9 +103,12 @@ export function WorkspacePage() {
           ? `Media verified · ${indexedCount} AI citations`
           : `Media verified · AI offline`;
 
-  const isRoyalSocietyDemo = (ws.activeAsset?.original_filename || "")
-    .toLowerCase()
-    .includes("royal_society");
+  // Explicit DB-persisted source provenance (never inferred from filename)
+  const hasExplicitProvenance = !!(
+    ws.activeAsset?.source_attribution ||
+    ws.activeAsset?.source_license ||
+    ws.activeAsset?.source_notes
+  );
 
   if (ws.loadState === "loading") {
     return (
@@ -427,7 +430,7 @@ export function WorkspacePage() {
                   >
                     {formatDur(ws.activeAsset.duration_seconds)} · {formatBytes(ws.activeAsset.size_bytes)}
                   </span>
-                  {isRoyalSocietyDemo && (
+                  {hasExplicitProvenance && ws.activeAsset && (
                     <span
                       className="text-xs px-2 py-0.5 rounded-full"
                       style={{
@@ -435,7 +438,15 @@ export function WorkspacePage() {
                         color: "var(--rad-ink-secondary)",
                       }}
                     >
-                      Educational micro-robotics phantom demo · The Royal Society (CC BY 3.0)
+                      {[
+                        ws.activeAsset.source_attribution,
+                        ws.activeAsset.source_license,
+                        ws.activeAsset.license_review_status === "pending_review"
+                          ? "license review pending"
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </span>
                   )}
                 </div>
@@ -1152,14 +1163,41 @@ export function WorkspacePage() {
                       </div>
                     </dl>
 
-                    {isRoyalSocietyDemo && (
-                      <p
-                        className="text-xs leading-relaxed m-0 pt-2.5 border-t"
+                    {hasExplicitProvenance && ws.activeAsset && (
+                      <div
+                        className="text-xs leading-relaxed pt-2.5 border-t flex flex-col gap-1"
                         style={{ borderColor: "var(--rad-border)", color: "var(--rad-ink-muted)" }}
                       >
-                        Educational micro-robotics phantom demonstration (edited 16s excerpt from{" "}
-                        <em>The Royal Society</em>, CC BY 3.0 — Wikimedia license review pending). Not patient surgery or AI surgical analysis.
-                      </p>
+                        {ws.activeAsset.source_notes && (
+                          <p className="m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+                            {ws.activeAsset.source_notes}
+                          </p>
+                        )}
+                        <p className="m-0">
+                          {[
+                            ws.activeAsset.source_attribution ? `Attribution: ${ws.activeAsset.source_attribution}` : null,
+                            ws.activeAsset.source_license ? `License: ${ws.activeAsset.source_license}` : null,
+                            ws.activeAsset.license_review_status === "pending_review"
+                              ? "License review pending"
+                              : ws.activeAsset.license_review_status === "verified"
+                                ? "License verified"
+                                : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                        {ws.activeAsset.source_url && (
+                          <a
+                            href={ws.activeAsset.source_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline break-all"
+                            style={{ color: "var(--rad-accent-text)" }}
+                          >
+                            Source record
+                          </a>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}

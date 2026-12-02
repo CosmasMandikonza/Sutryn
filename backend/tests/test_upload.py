@@ -246,6 +246,37 @@ def test_stream_url_for_missing_file_returns_404(client, tmp_path):
 # Oversized upload — HTTP 413 and no partial file on disk
 # ---------------------------------------------------------------------------
 
+def test_upload_explicit_provenance_persists_without_filename_reliance(client):
+    """Explicit source attribution/license metadata persists in DB and updates cleanly via PATCH."""
+    case = _create_case(client, "Provenance Test Case")
+    resp = client.post(
+        f"/api/cases/{case['id']}/assets",
+        files={"file": ("arbitrary_clip_01.mp4", io.BytesIO(read_video_a()), "video/mp4")},
+        data={
+            "source_attribution": "The Royal Society",
+            "source_license": "CC BY 3.0",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Eye_surgery_with_micro-robots_-_The_Royal_Society.webm",
+            "source_notes": "Ophthalmic phantom micro-robotics educational demonstration (16s edited excerpt).",
+            "license_review_status": "pending_review",
+        },
+    )
+    assert resp.status_code == 201
+    asset = resp.json()["asset"]
+    assert asset["source_attribution"] == "The Royal Society"
+    assert asset["source_license"] == "CC BY 3.0"
+    assert asset["license_review_status"] == "pending_review"
+
+    patch_resp = client.patch(
+        f"/api/cases/{case['id']}/assets/{asset['id']}/provenance",
+        json={"license_review_status": "verified", "source_notes": "Verified open educational license."},
+    )
+    assert patch_resp.status_code == 200
+    updated = patch_resp.json()
+    assert updated["license_review_status"] == "verified"
+    assert updated["source_notes"] == "Verified open educational license."
+    assert updated["source_attribution"] == "The Royal Society"
+
+
 def test_oversized_upload_returns_413_and_no_partial_file(client, monkeypatch, tmp_path):
     """
     When an upload exceeds MAX_UPLOAD_BYTES:

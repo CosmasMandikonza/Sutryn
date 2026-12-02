@@ -60,12 +60,28 @@ class VideoAssetRead(BaseModel):
     media_status: str
     analysis_status: str
     error_message: Optional[str]
+    source_attribution: Optional[str] = None
+    source_license: Optional[str] = None
+    source_url: Optional[str] = None
+    source_notes: Optional[str] = None
+    license_review_status: Optional[str] = None
     # Computed at serialization time — not stored in DB
     stream_url: str
     created_at: datetime
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class VideoAssetProvenanceUpdate(BaseModel):
+    source_attribution: Optional[str] = Field(default=None, max_length=200)
+    source_license: Optional[str] = Field(default=None, max_length=100)
+    source_url: Optional[str] = Field(default=None, max_length=500)
+    source_notes: Optional[str] = Field(default=None, max_length=1000)
+    license_review_status: Optional[str] = Field(
+        default=None,
+        pattern="^(verified|pending_review|synthetic_internal|unknown)$",
+    )
 
 
 class UploadResponse(BaseModel):

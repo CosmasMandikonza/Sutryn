@@ -21,16 +21,16 @@ NOTE — SIMULATION-ONLY SECURITY BOUNDARY:
 """
 
 from datetime import datetime, timezone
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import get_session
 from app.models import ProcessingJob, VideoAsset
-from app.schemas import UploadResponse, VideoAssetRead
+from app.schemas import UploadResponse, VideoAssetProvenanceUpdate, VideoAssetRead
 from app.services.media_validator import MediaValidationError, validate_media_file
 from app.services.storage import (
     build_stored_filename,
@@ -86,6 +86,11 @@ def _asset_to_read(asset: VideoAsset, session: Session | None = None) -> VideoAs
         media_status=_MEDIA_STATUS_MAP.get(asset.status, asset.status),
         analysis_status=_derive_analysis_status(asset, session),
         error_message=asset.error_message,
+        source_attribution=asset.source_attribution,
+        source_license=asset.source_license,
+        source_url=asset.source_url,
+        source_notes=asset.source_notes,
+        license_review_status=asset.license_review_status,
         stream_url=f"/media/{asset.relative_path}",
         created_at=asset.created_at,
         updated_at=asset.updated_at,
@@ -128,6 +133,11 @@ async def upload_asset(
     case_id: UUID,
     request: Request,
     file: UploadFile = File(...),
+    source_attribution: Optional[str] = Form(default=None),
+    source_license: Optional[str] = Form(default=None),
+    source_url: Optional[str] = Form(default=None),
+    source_notes: Optional[str] = Form(default=None),
+    license_review_status: Optional[str] = Form(default=None),
     session: Session = Depends(get_session),
 ):
     from app.models import Case  # local import avoids circular
@@ -206,7 +216,7 @@ async def upload_asset(
         asset_status = "failed"
         error_message = str(e)
 
-    # 5. Persist metadata
+    # 5. Persist metadata (including explicit source provenance if supplied)
     asset = VideoAsset(
         case_id=case_id,
         original_filename=original_filename,
@@ -217,6 +227,11 @@ async def upload_asset(
         duration_seconds=duration_seconds,
         status=asset_status,
         error_message=error_message,
+        source_attribution=source_attribution.strip() if source_attribution else None,
+        source_license=source_license.strip() if source_license else None,
+        source_url=source_url.strip() if source_url else None,
+        source_notes=source_notes.strip() if source_notes else None,
+        license_review_status=license_review_status.strip() if license_review_status else None,
     )
     session.add(asset)
     session.commit()
@@ -251,6 +266,30 @@ def get_asset(case_id: UUID, asset_id: UUID, session: Session = Depends(get_sess
             status_code=404,
             detail={"code": "NOT_FOUND", "message": f"Asset {asset_id} not found in case {case_id}"},
         )
+    return _asset_to_read(asset, session)
+
+
+@router.patch("/{asset_id}/provenance", response_model=VideoAssetRead)
+def update_asset_provenance(
+    case_id: UUID,
+    asset_id: UUID,
+    payload: VideoAssetProvenanceUpdate,
+    session: Session = Depends(get_session),
+):
+    """Record or update explicit source attribution and licensing metadata on a recording."""
+    asset = session.get(VideoAsset, asset_id)
+    if not asset or asset.case_id != case_id:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "NOT_FOUND", "message": f"Asset {asset_id} not found in case {case_id}"},
+        )
+    updates = payload.model_dump(exclude_unset=True)
+    for k, v in updates.items():
+        setattr(asset, k, v.strip() if isinstance(v, str) else v)
+    asset.updated_at = _now()
+    session.add(asset)
+    session.commit()
+    session.refresh(asset)
     return _asset_to_read(asset, session)
 
 
