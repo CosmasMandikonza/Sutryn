@@ -29,7 +29,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import get_session
-from app.models import VideoAsset
+from app.models import ProcessingJob, VideoAsset
 from app.schemas import UploadResponse, VideoAssetRead
 from app.services.media_validator import MediaValidationError, validate_media_file
 from app.services.storage import (
@@ -49,7 +49,31 @@ _MEDIA_STATUS_MAP = {
 }
 
 
-def _asset_to_read(asset: VideoAsset) -> VideoAssetRead:
+def _derive_analysis_status(asset: VideoAsset, session: Session | None = None) -> str:
+    """Derive truthful analysis_status from the latest ProcessingJob (never pretends FFmpeg is AI)."""
+    if session is None:
+        return "not_indexed"
+    latest_job = session.exec(
+        select(ProcessingJob)
+        .where(ProcessingJob.case_id == asset.case_id, ProcessingJob.asset_id == asset.id)
+        .order_by(ProcessingJob.created_at.desc())
+    ).first()
+    if latest_job is None:
+        return "not_indexed"
+    if latest_job.status in ("queued", "running"):
+        return "processing"
+    if latest_job.status == "unsupported":
+        return "unsupported"
+    if latest_job.status == "failed":
+        return "failed"
+    if latest_job.status == "completed":
+        if latest_job.ai_inference_status == "completed":
+            return "indexed"
+        return "preprocessed_no_ai"
+    return "not_indexed"
+
+
+def _asset_to_read(asset: VideoAsset, session: Session | None = None) -> VideoAssetRead:
     """Build a VideoAssetRead (with computed stream_url and explicit media/analysis status)."""
     return VideoAssetRead(
         id=asset.id,
@@ -60,7 +84,7 @@ def _asset_to_read(asset: VideoAsset) -> VideoAssetRead:
         duration_seconds=asset.duration_seconds,
         status=asset.status,
         media_status=_MEDIA_STATUS_MAP.get(asset.status, asset.status),
-        analysis_status="not_indexed",
+        analysis_status=_derive_analysis_status(asset, session),
         error_message=asset.error_message,
         stream_url=f"/media/{asset.relative_path}",
         created_at=asset.created_at,
@@ -216,7 +240,7 @@ def list_assets(case_id: UUID, session: Session = Depends(get_session)):
     assets = session.exec(
         select(VideoAsset).where(VideoAsset.case_id == case_id).order_by(VideoAsset.created_at.desc())
     ).all()
-    return [_asset_to_read(a) for a in assets]
+    return [_asset_to_read(a, session) for a in assets]
 
 
 @router.get("/{asset_id}", response_model=VideoAssetRead)
@@ -227,7 +251,7 @@ def get_asset(case_id: UUID, asset_id: UUID, session: Session = Depends(get_sess
             status_code=404,
             detail={"code": "NOT_FOUND", "message": f"Asset {asset_id} not found in case {case_id}"},
         )
-    return _asset_to_read(asset)
+    return _asset_to_read(asset, session)
 
 
 @router.delete("/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)

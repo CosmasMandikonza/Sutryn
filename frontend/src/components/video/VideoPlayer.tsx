@@ -5,9 +5,11 @@ interface VideoPlayerProps {
   src: string;
   title?: string;
   className?: string;
+  /** Programmatic source-timestamp seek (used by extracted frame & citation clicks). */
+  seekTarget?: { timeSeconds: number; seq: number } | null;
 }
 
-export function VideoPlayer({ src, title, className }: VideoPlayerProps) {
+export function VideoPlayer({ src, title, className, seekTarget }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -23,6 +25,18 @@ export function VideoPlayer({ src, title, className }: VideoPlayerProps) {
     setError(null);
     setLoading(true);
   }, [src]);
+
+  useEffect(() => {
+    if (!seekTarget) return;
+    const v = videoRef.current;
+    if (!v) return;
+    const clamped =
+      isFinite(v.duration) && v.duration > 0
+        ? Math.min(Math.max(0, seekTarget.timeSeconds), v.duration)
+        : Math.max(0, seekTarget.timeSeconds);
+    v.currentTime = clamped;
+    setCurrentTime(clamped);
+  }, [seekTarget]);
 
   function formatTime(seconds: number): string {
     if (!isFinite(seconds)) return "0:00";
