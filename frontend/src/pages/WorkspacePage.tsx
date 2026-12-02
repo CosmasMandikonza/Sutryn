@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -15,7 +15,10 @@ import {
   X,
 } from "lucide-react";
 import { HaloSegmented } from "../components/ui/halo-segmented";
-import { PrecisionVideoStage } from "../components/workspace/PrecisionVideoStage";
+import {
+  PrecisionVideoStage,
+  type PlaybackTelemetry,
+} from "../components/workspace/PrecisionVideoStage";
 import { useWorkspaceData } from "../components/workspace/useWorkspaceData";
 import { UploadZone } from "../components/video/UploadZone";
 import type { MediaObservation, MemoryCitation, MemorySearchMode } from "../lib/types";
@@ -73,23 +76,36 @@ export function WorkspacePage() {
   const [uploadDrawerOpen, setUploadDrawerOpen] = useState(false);
   const [playheadMs, setPlayheadMs] = useState(0);
   const [selectedMoment, setSelectedMoment] = useState<SelectedMoment | null>(null);
+  const [playback, setPlayback] = useState<PlaybackTelemetry>({ status: "loading", error: null });
   // Null = auto (expanded normally, auto-collapsed when search results are active)
   const [filmstripManualOpen, setFilmstripManualOpen] = useState<boolean | null>(null);
 
+  const handlePlaybackChange = useCallback((next: PlaybackTelemetry) => {
+    setPlayback(next);
+  }, []);
+
   const mediaOk = ws.activeAsset?.media_status === "validated";
+  const hasPlaybackError = playback.status === "error" && playback.error !== null;
   const aiOnline = ws.latestJob?.ai_inference_status === "completed";
   const indexedCount = ws.memoryStatus?.indexed_document_count ?? 0;
 
   const hasActiveSearch = ws.searchResult !== null;
   const filmstripExpanded = filmstripManualOpen !== null ? filmstripManualOpen : !hasActiveSearch;
 
+  // Strictly distinguish server-side file validation from browser playback state
   const conciseStatus = !ws.activeAsset
     ? "No recording selected"
     : !mediaOk
       ? "Media validation failed"
-      : aiOnline
-        ? `Media verified · ${indexedCount} AI citations`
-        : `Media verified · AI offline`;
+      : hasPlaybackError
+        ? "Playback error · Details"
+        : aiOnline
+          ? `Media verified · ${indexedCount} AI citations`
+          : `Media verified · AI offline`;
+
+  const isRoyalSocietyDemo = (ws.activeAsset?.original_filename || "")
+    .toLowerCase()
+    .includes("royal_society");
 
   if (ws.loadState === "loading") {
     return (
@@ -264,14 +280,16 @@ export function WorkspacePage() {
             aria-controls="workspace-diagnostics-bar"
             className="hidden md:inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
             style={{
-              background: "var(--rad-surface)",
-              border: "1px solid var(--rad-border)",
-              color: "var(--rad-ink-secondary)",
+              background: hasPlaybackError ? "rgba(239, 68, 68, 0.14)" : "var(--rad-surface)",
+              border: hasPlaybackError
+                ? "1px solid rgba(239, 68, 68, 0.45)"
+                : "1px solid var(--rad-border)",
+              color: hasPlaybackError ? "#FCA5A5" : "var(--rad-ink-secondary)",
             }}
           >
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ background: mediaOk ? "var(--rad-accent)" : "#EF4444" }}
+              style={{ background: mediaOk && !hasPlaybackError ? "var(--rad-accent)" : "#EF4444" }}
             />
             <span>{conciseStatus}</span>
             {diagnosticsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -304,13 +322,21 @@ export function WorkspacePage() {
         >
           <div className="flex flex-wrap gap-x-6 gap-y-1.5">
             <span>
-              <strong style={{ color: "var(--rad-ink)" }}>Media:</strong>{" "}
+              <strong style={{ color: "var(--rad-ink)" }}>File Validation (FFprobe):</strong>{" "}
               {ws.activeAsset?.media_status ?? "none"}
               {ws.activeAsset ? (
                 <span className="ml-1 tabular-nums" style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}>
                   ({formatBytes(ws.activeAsset.size_bytes)})
                 </span>
               ) : null}
+            </span>
+            <span>
+              <strong style={{ color: "var(--rad-ink)" }}>Browser Playback:</strong>{" "}
+              <span style={{ color: hasPlaybackError ? "#FCA5A5" : "var(--rad-ink-secondary)" }}>
+                {hasPlaybackError
+                  ? `${playback.error?.headline ?? "Error"}${playback.error?.code ? ` (code ${playback.error.code})` : ""}`
+                  : playback.status}
+              </span>
             </span>
             <span>
               <strong style={{ color: "var(--rad-ink)" }}>Index:</strong>{" "}
@@ -382,12 +408,13 @@ export function WorkspacePage() {
                   onSeekMs={ws.seekToMs}
                   onSelectScene={handleSceneSelect}
                   onTimeChange={setPlayheadMs}
+                  onPlaybackChange={handlePlaybackChange}
                 />
               )}
 
               {/* Compact Under-Stage Context Row */}
               <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
                   <span
                     className="text-[13px] font-medium truncate"
                     style={{ color: "var(--rad-ink)" }}
@@ -400,6 +427,17 @@ export function WorkspacePage() {
                   >
                     {formatDur(ws.activeAsset.duration_seconds)} · {formatBytes(ws.activeAsset.size_bytes)}
                   </span>
+                  {isRoyalSocietyDemo && (
+                    <span
+                      className="text-xs px-2 py-0.5 rounded-full"
+                      style={{
+                        background: "rgba(127, 161, 176, 0.14)",
+                        color: "var(--rad-ink-secondary)",
+                      }}
+                    >
+                      Educational micro-robotics phantom demo · The Royal Society (CC BY 3.0)
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -410,13 +448,20 @@ export function WorkspacePage() {
                     aria-expanded={diagnosticsOpen}
                     className="md:hidden inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full cursor-pointer"
                     style={{
-                      background: "var(--rad-surface)",
-                      border: "1px solid var(--rad-border)",
-                      color: "var(--rad-ink-secondary)",
+                      background: hasPlaybackError ? "rgba(239, 68, 68, 0.14)" : "var(--rad-surface)",
+                      border: hasPlaybackError
+                        ? "1px solid rgba(239, 68, 68, 0.45)"
+                        : "1px solid var(--rad-border)",
+                      color: hasPlaybackError ? "#FCA5A5" : "var(--rad-ink-secondary)",
                     }}
                   >
-                    <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--rad-accent)" }} />
-                    <span>{aiOnline ? "AI ready" : "AI offline · Details"}</span>
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{ background: mediaOk && !hasPlaybackError ? "var(--rad-accent)" : "#EF4444" }}
+                    />
+                    <span>
+                      {hasPlaybackError ? "Playback error · Details" : aiOnline ? "AI ready" : "AI offline · Details"}
+                    </span>
                   </button>
 
                   {ws.frameObservations.length === 0 && ws.activeAsset.status !== "failed" && (
@@ -985,36 +1030,148 @@ export function WorkspacePage() {
               </div>
             )}
 
-            {/* TAB 3: RECORDINGS & COLLAPSIBLE UPLOAD */}
+            {/* TAB 3: RECORDINGS, SELECTED SOURCE SUMMARY & UPLOAD */}
             {activeTab === "media" && (
-              <div className="flex flex-col gap-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
-                    Case recordings
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setUploadDrawerOpen((v) => !v)}
-                    aria-expanded={uploadDrawerOpen}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#1C3F50] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                    style={{
-                      background: "var(--rad-accent-soft)",
-                      color: "var(--rad-accent-text)",
-                      border: "1px solid var(--rad-border-strong)",
-                    }}
-                  >
-                    <Upload size={12} />
-                    <span>{uploadDrawerOpen ? "Close upload" : "Add recording"}</span>
-                  </button>
+              <div className="flex flex-col gap-4">
+                {/* Recordings List */}
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                      Case recordings ({ws.assets.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setUploadDrawerOpen((v) => !v)}
+                      aria-expanded={uploadDrawerOpen}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#1C3F50] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                      style={{
+                        background: "var(--rad-accent-soft)",
+                        color: "var(--rad-accent-text)",
+                        border: "1px solid var(--rad-border-strong)",
+                      }}
+                    >
+                      <Upload size={12} />
+                      <span>{uploadDrawerOpen ? "Hide upload" : "Add recording"}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    {ws.assets.map((asset) => {
+                      const isActive = ws.activeAsset?.id === asset.id;
+                      return (
+                        <button
+                          key={asset.id}
+                          type="button"
+                          onClick={() => {
+                            ws.setActiveAsset(asset);
+                            setSelectedMoment(null);
+                          }}
+                          aria-pressed={isActive}
+                          className="flex items-center justify-between gap-3 text-left w-full rounded-xl px-3.5 py-3 cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                          style={{
+                            background: isActive ? "var(--rad-surface-elevated)" : "var(--rad-surface)",
+                            border: `1px solid ${isActive ? "var(--rad-accent)" : "var(--rad-border)"}`,
+                          }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium truncate m-0" style={{ color: "var(--rad-ink)" }}>
+                              {asset.original_filename}
+                            </p>
+                            <p className="text-xs mt-0.5 m-0" style={{ color: "var(--rad-ink-muted)" }}>
+                              {asset.media_status === "validated" ? "File validated" : "Validation failed"} ·{" "}
+                              {asset.analysis_status === "indexed"
+                                ? "AI indexed"
+                                : asset.analysis_status === "preprocessed_no_ai"
+                                  ? "Preprocessed (AI offline)"
+                                  : "Not processed"}
+                            </p>
+                          </div>
+                          <span
+                            className="text-xs tabular-nums shrink-0"
+                            style={{ color: "var(--rad-ink-secondary)", fontFamily: "var(--font-mono)" }}
+                          >
+                            {formatDur(asset.duration_seconds)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                {uploadDrawerOpen && caseId && (
+                {/* Selected Recording Real Metadata & Actions (purposeful density, zero invented stats) */}
+                {ws.activeAsset && (
+                  <div
+                    className="rounded-xl p-3.5 flex flex-col gap-3"
+                    style={{
+                      background: "var(--rad-surface)",
+                      border: "1px solid var(--rad-border)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                        Active recording details
+                      </span>
+                      {ws.activeAsset.status !== "failed" && (
+                        <button
+                          type="button"
+                          disabled={ws.processing}
+                          onClick={() => ws.triggerProcessing(true)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline disabled:opacity-45"
+                          style={{ color: "var(--rad-accent-text)" }}
+                        >
+                          <RefreshCw size={12} className={ws.processing ? "animate-spin" : ""} />
+                          <span>{ws.processing ? "Processing…" : "Re-extract frames"}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 m-0 text-[13px]">
+                      <div>
+                        <dt className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>Format</dt>
+                        <dd className="m-0 font-medium" style={{ color: "var(--rad-ink)" }}>
+                          {ws.activeAsset.mime_type}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>Size &amp; Duration</dt>
+                        <dd className="m-0 tabular-nums" style={{ color: "var(--rad-ink)", fontFamily: "var(--font-mono)", fontSize: "12px" }}>
+                          {formatBytes(ws.activeAsset.size_bytes)} · {formatDur(ws.activeAsset.duration_seconds)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>Extracted Data</dt>
+                        <dd className="m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+                          {ws.frameObservations.length} frames · {ws.sceneObservations.length} visual shifts
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>Browser Playback</dt>
+                        <dd className="m-0" style={{ color: hasPlaybackError ? "#FCA5A5" : "var(--rad-accent-text)" }}>
+                          {hasPlaybackError ? "Error (see stage)" : playback.status === "playing" ? "Playing" : "Ready"}
+                        </dd>
+                      </div>
+                    </dl>
+
+                    {isRoyalSocietyDemo && (
+                      <p
+                        className="text-xs leading-relaxed m-0 pt-2.5 border-t"
+                        style={{ borderColor: "var(--rad-border)", color: "var(--rad-ink-muted)" }}
+                      >
+                        Educational micro-robotics phantom demonstration (edited 16s excerpt from{" "}
+                        <em>The Royal Society</em>, CC BY 3.0 — Wikimedia license review pending). Not patient surgery or AI surgical analysis.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Collapsible Upload Surface (cleanly framed, zero void) */}
+                {uploadDrawerOpen ? (
                   <div
                     className="rounded-xl p-2"
                     style={{ background: "#F4F4F5", border: "1px solid var(--rad-border)" }}
                   >
                     <UploadZone
-                      caseId={caseId}
+                      caseId={caseId!}
                       onSuccess={(a) => {
                         ws.onAssetUploaded(a);
                         setUploadDrawerOpen(false);
@@ -1022,49 +1179,21 @@ export function WorkspacePage() {
                       onValidationFailed={ws.onAssetValidationFailed}
                     />
                   </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setUploadDrawerOpen(true)}
+                    className="flex items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-[13px] font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                    style={{
+                      background: "transparent",
+                      color: "var(--rad-ink-secondary)",
+                      border: "1px dashed var(--rad-border)",
+                    }}
+                  >
+                    <Upload size={14} style={{ color: "var(--rad-accent-text)" }} />
+                    <span>Upload another simulation recording (MP4 / WebM)</span>
+                  </button>
                 )}
-
-                <div className="flex flex-col gap-2">
-                  {ws.assets.map((asset) => {
-                    const isActive = ws.activeAsset?.id === asset.id;
-                    return (
-                      <button
-                        key={asset.id}
-                        type="button"
-                        onClick={() => {
-                          ws.setActiveAsset(asset);
-                          setSelectedMoment(null);
-                        }}
-                        aria-pressed={isActive}
-                        className="flex items-center justify-between gap-3 text-left w-full rounded-xl px-3.5 py-3 cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                        style={{
-                          background: isActive ? "var(--rad-surface-elevated)" : "var(--rad-surface)",
-                          border: `1px solid ${isActive ? "var(--rad-accent)" : "var(--rad-border)"}`,
-                        }}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium truncate m-0" style={{ color: "var(--rad-ink)" }}>
-                            {asset.original_filename}
-                          </p>
-                          <p className="text-xs mt-0.5 m-0" style={{ color: "var(--rad-ink-muted)" }}>
-                            {asset.media_status === "validated" ? "Media verified" : "Validation failed"} ·{" "}
-                            {asset.analysis_status === "indexed"
-                              ? "AI indexed"
-                              : asset.analysis_status === "preprocessed_no_ai"
-                                ? "Preprocessed (AI offline)"
-                                : "Not processed"}
-                          </p>
-                        </div>
-                        <span
-                          className="text-xs tabular-nums shrink-0"
-                          style={{ color: "var(--rad-ink-secondary)", fontFamily: "var(--font-mono)" }}
-                        >
-                          {formatDur(asset.duration_seconds)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
             )}
           </div>

@@ -110,10 +110,13 @@ def test_list_assets_for_case(client):
 # ---------------------------------------------------------------------------
 
 def test_media_stream_url_accessible(client):
-    """The stream_url returned must be accessible via GET and serve video/mp4."""
+    """The stream_url returned must be accessible via GET and HEAD and serve video/mp4."""
     case = _create_case(client)
     upload_resp = _upload(client, case["id"])
     stream_url = upload_resp.json()["stream_url"]
+    head_resp = client.head(stream_url)
+    assert head_resp.status_code == 200
+    assert head_resp.headers.get("accept-ranges", "").lower() == "bytes"
     media_resp = client.get(stream_url)
     assert media_resp.status_code == 200
     assert "video" in media_resp.headers.get("content-type", "")

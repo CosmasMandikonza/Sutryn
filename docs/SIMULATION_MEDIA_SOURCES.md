@@ -8,7 +8,7 @@ Generated deterministically via FFmpeg (`libx264`, `yuv420p`, `+faststart`, AAC)
 
 | File | Duration | Audio | Visual content & detected scene cuts |
 | --- | --- | --- | --- |
-| `royal_society_microrobot_sim_16s.mp4` | 16.0s | AAC 44.1 kHz | **Realistic surgical micro-robotics simulation excerpt** (surgical phantom head + micro-robotic arm demonstration; zero patient data). **License: CC BY 3.0 — The Royal Society**, excerpted (`03:45–04:01`) from Wikimedia Commons `File:Eye_surgery_with_micro-robots_-_The_Royal_Society.webm`. FFmpeg detects 2 real camera/scene transitions at **`2.08s`** (`2080ms`) and **`12.40s`** (`12400ms`). |
+| `royal_society_microrobot_sim_16s.mp4` | 16.0s | AAC-LC 48 kHz stereo | **Ophthalmic phantom / micro-robotics educational demonstration** (non-patient science exhibition demonstration; **not** real surgical footage and **not** proof of AI surgical understanding). See full attribution & pending Wikimedia license-review status below. FFmpeg detects 2 real camera/scene transitions at **`2.08s`** (`2080ms`) and **`12.40s`** (`12400ms`). |
 | `sutryn_sim_procedure_laparoscopic_12s.mp4` | 12.0s | AAC 44.1 kHz | 3 distinct synthetic procedural training slates (test content only — embedded text is NOT clinical intelligence); FFmpeg detects 2 pixel scene transitions: **`4.0s`** (`bright high-luminance`, Y=215) and **`8.0s`** (`dark low-luminance`, Y=46). |
 | `sutryn_sim_procedure_thoracic_10s.mp4` | 10.0s | AAC 44.1 kHz | 2 distinct procedural training slates; FFmpeg detects 1 pixel scene transition: **`6.0s`** (`bright high-luminance`, Y=221); no dark transition. |
 | `sutryn_sim_A_8s.mp4` | 8.0s | AAC 44.1 kHz | Infrastructure testsrc2 color bars (`1280×720`) with second counter. |
@@ -23,3 +23,14 @@ When running live Gemini (`GEMINI_API_KEY`) or VideoDB (`VIDEODB_API_KEY`) evalu
 3. **Academic surgical-AI benchmark datasets** (e.g., CAMMA Cholec80 / CholecT50 under approved institutional/research license — keep local and never redistribute in public Git repositories).
 
 Before uploading non-H.264 recordings, transcode to browser-verified `yuv420p` H.264/AAC per `docs/MEDIA_CODECS.md`.
+
+## Attribution & Pending License Review — `royal_society_microrobot_sim_16s.mp4`
+
+- **Title:** *Eye surgery with micro-robots | The Royal Society* (published 2023-09-26)
+- **Author:** [The Royal Society](https://www.youtube.com/@royalsociety)
+- **Original source URL:** https://www.youtube.com/watch?v=I_5zt_JoOMM
+- **Wikimedia Commons page:** https://commons.wikimedia.org/wiki/File:Eye_surgery_with_micro-robots_-_The_Royal_Society.webm (uploaded via `video2commons` by `Prototyperspective`)
+- **Stated license:** Creative Commons Attribution 3.0 Unported (`CC BY 3.0`) — https://creativecommons.org/licenses/by/3.0
+- **License-review status (verified December 2, 2026):** The Wikimedia Commons file currently carries the `{{LicenseReview}}` template (**pending admin confirmation** of the original YouTube CC-BY license). Treat this fixture as **pending independent license-review verification** prior to public/commercial redistribution.
+- **Modifications made:** Trimmed to a 16.0-second excerpt (`03:45–04:01`), scaled to `1280×720`, and transcoded from WebM to H.264 Main (`avc1.4d401f`, `yuv420p`, `25 fps`, `-movflags +faststart`) + AAC-LC (`mp4a.40.2`, `48 kHz` stereo) for HTML5 playback testing.
+- **Truthful scope:** Ophthalmic phantom and micro-robotics **educational demonstration** — contains no patient footage, is not an intraoperative surgical procedure, and does not demonstrate clinical AI inference.
