@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlmodel import Session, SQLModel, create_engine
 
+import app.models_review  # noqa: F401 — register Sentinel tables
 from app.config import get_settings
 
 _engine: "Engine | None" = None  # type: ignore[name-defined]

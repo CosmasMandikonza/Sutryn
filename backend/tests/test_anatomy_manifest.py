@@ -12,6 +12,7 @@ Validates the committed frontend/public/anatomy/manifest.json:
     phantom-based profiles (peg_transfer) — clinical truthfulness boundary
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -46,6 +47,7 @@ def test_manifest_assets_typed_and_minimum_two(manifest):
     assert len(assets) >= 2, "contract requires at least two declared structures"
     for a in assets:
         assert a["structure_id"].startswith("FMA"), f"structure_id must be official FMAID: {a}"
+        assert a.get("source_fj_element_id"), f"source_fj_element_id required for {a['structure_id']}"
         assert a["display_label"]
         assert a["glb_url"].startswith("/anatomy/")
         assert isinstance(a["source_files"], list) and a["source_files"]
@@ -54,14 +56,18 @@ def test_manifest_assets_typed_and_minimum_two(manifest):
         assert a["sha256"] is None or len(a["sha256"]) == 64
 
 
-def test_manifest_missing_mesh_assets_detected(manifest):
-    """Contract: 'one missing-mesh' test — unconverted assets are detected for the
-    fallback-poster path rather than silently presented as available."""
-    missing = [a for a in manifest["assets"] if a["sha256"] is None]
-    assert len(missing) >= 1, "expected at least one not-yet-converted asset (honest state)"
-    for a in missing:
-        assert (FRONTEND / "public" / a["glb_url"].lstrip("/")).exists() is False, (
-            f"{a['structure_id']} declares sha256 but the GLB is missing on disk"
+def test_manifest_real_meshes_committed_and_verified(manifest):
+    """Contract review corr. 5: real converted GLBs must exist on disk with
+    verified SHA-256 hashes matching the manifest (release gate passed)."""
+    for a in manifest["assets"]:
+        assert a["sha256"] is not None and len(a["sha256"]) == 64, (
+            f"{a['structure_id']} sha256 must be computed after GLB conversion"
+        )
+        glb_path = FRONTEND / "public" / a["glb_url"].lstrip("/")
+        assert glb_path.exists(), f"GLB file missing on disk: {glb_path}"
+        actual_hash = hashlib.sha256(glb_path.read_bytes()).hexdigest()
+        assert actual_hash == a["sha256"], (
+            f"{a['structure_id']} hash mismatch: manifest={a['sha256'][:12]} actual={actual_hash[:12]}"
         )
 
 
