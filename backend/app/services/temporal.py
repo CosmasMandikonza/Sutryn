@@ -66,6 +66,12 @@ class TemporalWindowPlan:
     coverage_start_ms: int
     coverage_end_ms: int
     truncation_note: str = ""
+    # ACTUAL uncovered gaps within [0, duration_ms] (empty when fully covered).
+    gaps: list[list[int]] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.gaps is None:
+            self.gaps = []
 
     @property
     def is_partial(self) -> bool:
@@ -147,7 +153,33 @@ def plan_windows(
         ordinal += 1
         start += stride
 
-    coverage_status = "complete" if not truncation_note else "partial"
+    # Coverage honesty (contract review d6596e3 correction 4): when the cap forces
+    # the stride past the window length, windows become DISJOINT and genuine gaps
+    # appear. Report the ACTUAL union of sampled intervals + the uncovered gaps —
+    # never the nominal duration as if fully covered.
+    gaps: list[list[int]] = []
+    prev_end = 0
+    for w in windows:
+        if w.start_ms > prev_end:
+            gaps.append([prev_end, w.start_ms])
+        prev_end = max(prev_end, w.end_ms)
+    if prev_end < duration_ms:
+        gaps.append([prev_end, duration_ms])
+
+    coverage_status = "complete" if (not truncation_note and not gaps) else "partial"
+    if gaps and not truncation_note:
+        truncation_note = (
+            f"Window configuration leaves {len(gaps)} uncovered gap(s) "
+            + ", ".join(f"[{g[0]}-{g[1]}ms]" for g in gaps[:5])
+            + "; events inside gaps are NOT observed."
+        )
+    elif gaps and truncation_note:
+        truncation_note += (
+            f" Additionally {len(gaps)} uncovered gap(s) exist: "
+            + ", ".join(f"[{g[0]}-{g[1]}ms]" for g in gaps[:5])
+            + "."
+        )
+
     return TemporalWindowPlan(
         windows=windows,
         requested_window_count=required_count,
@@ -155,6 +187,7 @@ def plan_windows(
         coverage_start_ms=0,
         coverage_end_ms=duration_ms,
         truncation_note=truncation_note,
+        gaps=gaps,
     )
 
 

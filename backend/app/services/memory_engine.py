@@ -250,7 +250,10 @@ class SemanticRanker(ABC):
 
     @abstractmethod
     def rank(
-        self, query_text: str, candidates: list[tuple[str, str]]
+        self,
+        query_text: str,
+        candidates: list[tuple[str, str]],
+        case_id: UUID | None = None,
     ) -> Optional[list[tuple[str, float]]]:
         """
         Rank `(observation_id, text)` candidates against the query.
@@ -270,7 +273,10 @@ class NullSemanticRanker(SemanticRanker):
         return False
 
     def rank(
-        self, query_text: str, candidates: list[tuple[str, str]]
+        self,
+        query_text: str,
+        candidates: list[tuple[str, str]],
+        case_id: UUID | None = None,
     ) -> Optional[list[tuple[str, float]]]:
         return None
 
@@ -279,16 +285,27 @@ class GeminiEmbeddingRanker(SemanticRanker):
     """
     Gemini embeddings-based ranker (official google-genai SDK, gemini-embedding-001).
 
-    Persists embeddings keyed to observation + model + version in
-    ObservationEmbedding. Honest not_configured without GEMINI_API_KEY;
-    unavailable without the SDK. Live behavior is untested until credentials
-    exist — never presented as proven.
+    Review corr. 2 fixes:
+      - Document embeddings are CACHED/PERSISTED in ObservationEmbedding keyed by
+        (observation_id, model, version) — cache hits never re-call the API;
+        only cache misses are embedded in ONE bounded batch.
+      - Vectors are validated (non-empty, consistent dimension) before use.
+      - Any provider failure returns None so the caller falls back to lexical
+        mode TRUTHFULLY (no fabricated nearest-neighbour results).
+      - Live behavior remains untested until GEMINI_API_KEY exists; contract
+        tests use an injected fake embedder (clearly not live proof).
     """
 
     EMBED_MODEL = "gemini-embedding-001"
     VERSION = "gemini-embedding-v1"
+    MAX_BATCH = 32  # bounded embed requests per rank call
 
-    def __init__(self, client_factory: Callable[[str], Any] | None = None) -> None:
+    def __init__(
+        self,
+        session: Session | None = None,
+        client_factory: Callable[[str], Any] | None = None,
+    ) -> None:
+        self._session = session
         self._client_factory = client_factory
 
     @property
@@ -296,9 +313,9 @@ class GeminiEmbeddingRanker(SemanticRanker):
         return "gemini_embeddings"
 
     def is_configured(self) -> bool:
-        return bool(get_settings().gemini_api_key.strip())
+        return bool(get_settings().gemini_api_key.strip()) or self._client_factory is not None
 
-    def _embed_texts(self, texts: list[str]) -> Optional[list[list[float]]]:
+    def _client(self):
         settings = get_settings()
         api_key = settings.gemini_api_key.strip()
         if not api_key and self._client_factory is None:
@@ -307,22 +324,110 @@ class GeminiEmbeddingRanker(SemanticRanker):
             from google import genai  # type: ignore[import-not-found]
         except ImportError:
             return None
-        client = self._client_factory(api_key) if self._client_factory is not None else genai.Client(api_key=api_key)
-        result = client.models.embed_content(model=self.EMBED_MODEL, contents=texts)
+        return self._client_factory(api_key) if self._client_factory is not None else genai.Client(api_key=api_key)
+
+    def _embed_texts(self, client, texts: list[str]) -> Optional[list[list[float]]]:
+        if not texts:
+            return []
+        try:
+            result = client.models.embed_content(model=self.EMBED_MODEL, contents=texts)
+        except Exception:
+            return None  # truthful provider failure -> lexical fallback
         embeddings = getattr(result, "embeddings", None)
-        if not embeddings:
+        if not embeddings or len(embeddings) != len(texts):
             return None
-        return [list(e.values) for e in embeddings]
+        vectors = [list(e.values) for e in embeddings]
+        dim = len(vectors[0]) if vectors else 0
+        if dim == 0 or any(len(v) != dim for v in vectors):
+            return None
+        return vectors
 
     def rank(
-        self, query_text: str, candidates: list[tuple[str, str]]
+        self,
+        query_text: str,
+        candidates: list[tuple[str, str]],
+        case_id: UUID | None = None,
     ) -> Optional[list[tuple[str, float]]]:
         if not candidates:
             return None
-        texts = [query_text] + [c[1] for c in candidates]
-        vectors = self._embed_texts(texts)
-        if vectors is None or len(vectors) != len(texts):
+        client = self._client()
+        if client is None:
             return None
+
+        # Bounded batch
+        bounded = candidates[: self.MAX_BATCH]
+
+        # Cache lookup keyed by (observation_id, model, version)
+        vectors_by_id: dict[str, list[float]] = {}
+        missing_ids: list[str] = []
+        missing_texts: list[str] = []
+        if self._session is not None:
+            for obs_id, _text in bounded:
+                row = self._session.exec(
+                    select(ObservationEmbedding).where(
+                        ObservationEmbedding.provider == self.name,
+                        ObservationEmbedding.model == self.EMBED_MODEL,
+                        ObservationEmbedding.version == self.VERSION,
+                        ObservationEmbedding.observation_id == obs_id,
+                    )
+                ).first()
+                if row:
+                    try:
+                        vec = json.loads(row.vector_json)
+                        if isinstance(vec, list) and vec and all(isinstance(x, (int, float)) for x in vec):
+                            vectors_by_id[obs_id] = vec
+                            continue
+                    except json.JSONDecodeError:
+                        pass
+                missing_ids.append(obs_id)
+                missing_texts.append(dict(bounded)[obs_id])
+        else:
+            text_map = dict(bounded)
+            for obs_id, _text in bounded:
+                missing_ids.append(obs_id)
+                missing_texts.append(text_map[obs_id])
+
+        if missing_texts:
+            texts = [query_text] + missing_texts
+            vectors = self._embed_texts(client, texts)
+            if vectors is None:
+                return None  # truthful provider failure -> lexical fallback
+            query_vec = vectors[0]
+            for obs_id, vec in zip(missing_ids, vectors[1:]):
+                vectors_by_id[obs_id] = vec
+                # Persist document embedding keyed to observation + model + version
+                if self._session is not None:
+                    existing = self._session.exec(
+                        select(ObservationEmbedding).where(
+                            ObservationEmbedding.provider == self.name,
+                            ObservationEmbedding.model == self.EMBED_MODEL,
+                            ObservationEmbedding.version == self.VERSION,
+                            ObservationEmbedding.observation_id == obs_id,
+                        )
+                    ).first()
+                    if not existing and case_id is not None:
+                        import uuid as _uuid
+
+                        self._session.add(
+                            ObservationEmbedding(
+                                id=_uuid.uuid4(),
+                                case_id=case_id,
+                                observation_id=obs_id,
+                                provider=self.name,
+                                model=self.EMBED_MODEL,
+                                dimension=len(vec),
+                                vector_json=json.dumps(vec),
+                                version=self.VERSION,
+                            )
+                        )
+            if self._session is not None:
+                self._session.commit()
+        else:
+            query_vec = None
+            qv = self._embed_texts(client, [query_text])
+            if qv is None:
+                return None
+            query_vec = qv[0]
 
         def cosine(a: list[float], b: list[float]) -> float:
             dot = sum(x * y for x, y in zip(a, b))
@@ -332,18 +437,20 @@ class GeminiEmbeddingRanker(SemanticRanker):
                 return 0.0
             return dot / (na * nb)
 
-        query_vec = vectors[0]
-        scored = [
-            (obs_id, round(cosine(query_vec, vec), 4))
-            for (obs_id, _text), vec in zip(candidates, vectors[1:])
-        ]
+        scored: list[tuple[str, float]] = []
+        for obs_id, _text in bounded:
+            vec = vectors_by_id.get(obs_id)
+            if vec is None:
+                continue
+            scored.append((obs_id, round(cosine(query_vec, vec), 4)))
+        if not scored:
+            return None
         scored.sort(key=lambda pair: pair[1], reverse=True)
-        return scored
+        # Similarity floor: scores below 0.05 are treated as no meaningful
+        # semantic relationship (no arbitrary nearest result returned).
+        scored = [s for s in scored if s[1] >= 0.05]
+        return scored or None
 
-
-# ---------------------------------------------------------------------------
-# 1. Local SQLite FTS5 Memory Engine (working zero-credential local index)
-# ---------------------------------------------------------------------------
 
 
 class LocalSQLiteFTSMemoryEngine(MemoryEngine):
@@ -389,16 +496,42 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
                 )
             )
 
-            latest_completed = self._session.exec(
+            # Review corr. 4: the ACTIVE observation set for an asset combines
+            # (a) validated temporal observations from the latest temporal job
+            # (completed OR partial — partial jobs carry valid observations that
+            # must not silently disappear) and (b) deterministic keyframes/scene/
+            # audio events from the latest completed frames-mode job. Both are
+            # indexed together; each job kind only supersedes its own kind, so no
+            # stale contamination crosses pipelines.
+            active_job_ids: list[UUID] = []
+
+            latest_temporal = self._session.exec(
                 select(ProcessingJob)
                 .where(
                     ProcessingJob.case_id == case_id,
                     ProcessingJob.asset_id == asset.id,
+                    ProcessingJob.mode == "temporal",
+                    ProcessingJob.status.in_(("completed", "partial")),  # type: ignore[attr-defined]
+                )
+                .order_by(ProcessingJob.created_at.desc())
+            ).first()
+            if latest_temporal is not None:
+                active_job_ids.append(latest_temporal.id)
+
+            latest_frames = self._session.exec(
+                select(ProcessingJob)
+                .where(
+                    ProcessingJob.case_id == case_id,
+                    ProcessingJob.asset_id == asset.id,
+                    ProcessingJob.mode == "frames",
                     ProcessingJob.status == "completed",
                 )
                 .order_by(ProcessingJob.created_at.desc())
             ).first()
-            if latest_completed is None:
+            if latest_frames is not None:
+                active_job_ids.append(latest_frames.id)
+
+            if not active_job_ids:
                 continue
 
             obs_rows = self._session.exec(
@@ -406,7 +539,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
                 .where(
                     MediaObservation.case_id == case_id,
                     MediaObservation.asset_id == asset.id,
-                    MediaObservation.job_id == latest_completed.id,
+                    MediaObservation.job_id.in_(active_job_ids),  # type: ignore[attr-defined]
                 )
                 .order_by(MediaObservation.source_media_time_ms.asc())
             ).all()
@@ -559,7 +692,10 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             """
         )
 
-        # Candidate pool for configured semantic ranking (case filter BEFORE scoring)
+        # Candidate pool for configured semantic ranking (case filter BEFORE
+        # scoring). Review corr. 2: this pool is INDEPENDENT of the result limit
+        # (bounded at 200 docs) so relevant late-timeline observations cannot be
+        # omitted just because the lexical result limit is small.
         fts_sql_no_match = text(
             f"""
             SELECT
@@ -571,7 +707,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             WHERE case_id = :cid
               AND modality IN ({mod_placeholders})
             ORDER BY CAST(start_ms AS INTEGER) ASC
-            LIMIT :lim
+            LIMIT 200
             """
         )
 
@@ -587,7 +723,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             semantic_rows = self._session.exec(fts_sql_no_match.bindparams(**base_params)).all()  # type: ignore[arg-type]
             if semantic_rows:
                 candidates = [(str(r[0]), str(r[10])) for r in semantic_rows]
-                ranked = self._semantic_ranker.rank(query, candidates)
+                ranked = self._semantic_ranker.rank(query, candidates, case_id=case_id)
                 if ranked:
                     by_id = {str(r[0]): r for r in semantic_rows}
                     ordered: list[tuple[Any, float]] = []
@@ -1016,4 +1152,11 @@ def get_memory_engine(session: Session, preferred_provider: str | None = None) -
             return VideoDBMemoryEngine(session)
         except ImportError:
             pass
+
+    # Review corr. 2: wire the configured semantic ranker into the local engine
+    # (GeminiEmbeddingRanker when GEMINI_API_KEY is set; lexical-only otherwise).
+    if settings.gemini_api_key.strip():
+        return LocalSQLiteFTSMemoryEngine(
+            session, semantic_ranker=GeminiEmbeddingRanker(session=session)
+        )
     return LocalSQLiteFTSMemoryEngine(session)

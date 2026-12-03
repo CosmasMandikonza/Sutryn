@@ -43,6 +43,7 @@ _PROCESSINGJOB_OPTIONAL_COLUMNS: list[tuple[str, str]] = [
     ("windows_completed", "INTEGER DEFAULT 0"),
     ("windows_failed", "INTEGER DEFAULT 0"),
     ("coverage_status", "VARCHAR DEFAULT 'pending'"),
+    ("windows_empty", "INTEGER DEFAULT 0"),
     ("source_sha256", "TEXT"),
     ("prompt_version", "TEXT"),
     ("processing_version", "TEXT"),

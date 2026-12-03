@@ -85,6 +85,7 @@ export function WorkspacePage() {
   const [anatomyError, setAnatomyError] = useState<string | null>(null);
   const [playheadMs, setPlayheadMs] = useState(0);
   const [selectedMoment, setSelectedMoment] = useState<SelectedMoment | null>(null);
+  const [profileId, setProfileId] = useState("generic_simulation");
   const [playback, setPlayback] = useState<PlaybackTelemetry>({ status: "loading", error: null });
   // Null = auto (expanded normally, auto-collapsed when search results are active)
   const [filmstripManualOpen, setFilmstripManualOpen] = useState<boolean | null>(null);
@@ -504,21 +505,57 @@ export function WorkspacePage() {
                     </span>
                   </button>
 
-                  {ws.frameObservations.length === 0 && ws.activeAsset.status !== "failed" && (
-                    <button
-                      type="button"
-                      disabled={ws.processing}
-                      onClick={() => ws.triggerProcessing(false)}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#3A99AA] disabled:opacity-45"
-                      style={{
-                        background: "var(--rad-accent)",
-                        color: "#041015",
-                        border: "none",
-                      }}
-                    >
-                      <RefreshCw size={12} className={ws.processing ? "animate-spin" : ""} />
-                      <span>{ws.processing ? "Extracting…" : "Extract frames"}</span>
-                    </button>
+                  {ws.activeAsset.status !== "failed" && (
+                    <div className="flex items-center gap-2">
+                      {/* Explicit procedure-profile selection (contract corr. 1) */}
+                      <select
+                        value={profileId}
+                        onChange={(e) => setProfileId(e.target.value)}
+                        aria-label="Procedure profile for temporal analysis"
+                        className="text-xs px-2 py-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                        style={{
+                          background: "var(--rad-surface)",
+                          color: "var(--rad-ink-secondary)",
+                          border: "1px solid var(--rad-border)",
+                        }}
+                      >
+                        <option value="generic_simulation">Profile: Generic</option>
+                        <option value="peg_transfer">Profile: Peg transfer</option>
+                        <option value="suture_and_knot">Profile: Suture &amp; knot</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={ws.processing}
+                        onClick={() => ws.triggerProcessing({ mode: "frames" })}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] disabled:opacity-45"
+                        style={{
+                          background: "var(--rad-surface-elevated)",
+                          color: "var(--rad-ink)",
+                          border: "1px solid var(--rad-border-strong)",
+                        }}
+                      >
+                        <RefreshCw size={12} className={ws.processing ? "animate-spin" : ""} />
+                        <span>Extract frames</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={ws.processing}
+                        onClick={() =>
+                          ws.triggerProcessing({ mode: "temporal", profile_id: profileId })
+                        }
+                        className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#3A99AA] disabled:opacity-45"
+                        style={{
+                          background: "var(--rad-accent)",
+                          color: "#041015",
+                          border: "none",
+                        }}
+                      >
+                        <Search size={12} className={ws.processing ? "animate-spin" : ""} />
+                        <span>{ws.processing ? "Analyzing…" : "Analyze timeline"}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1015,7 +1052,7 @@ export function WorkspacePage() {
                     <button
                       type="button"
                       disabled={ws.processing}
-                      onClick={() => ws.triggerProcessing(true)}
+                      onClick={() => ws.triggerProcessing({ forceReprocess: true })}
                       className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
                       style={{ color: "var(--rad-accent-text)" }}
                     >
@@ -1164,7 +1201,7 @@ export function WorkspacePage() {
                         <button
                           type="button"
                           disabled={ws.processing}
-                          onClick={() => ws.triggerProcessing(true)}
+                          onClick={() => ws.triggerProcessing({ forceReprocess: true })}
                           className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline disabled:opacity-45"
                           style={{ color: "var(--rad-accent-text)" }}
                         >

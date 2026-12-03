@@ -167,6 +167,10 @@ def test_temporal_pipeline_observations_context_and_historical_playhead(client):
     assert done["windows_failed"] == 0
     assert done["coverage_status"] == "complete"
 
+    timeline_full = client.get(f"/api/cases/{case['id']}/assets/{asset['id']}/context/timeline").json()
+    assert timeline_full["windows"][0]["status"] in ("completed", "completed_empty")
+    assert timeline_full["windows"][1]["status"] in ("completed", "completed_empty")
+
     # Contract §3: absolute timestamps computed SERVER-SIDE.
     timeline = client.get(f"/api/cases/{case['id']}/assets/{asset['id']}/context/timeline").json()
     assert timeline["coverage_status"] == "complete"
@@ -210,12 +214,22 @@ def test_temporal_pipeline_observations_context_and_historical_playhead(client):
     # First observation starts at 0 so state should exist
     assert ctx_0["activity"] in ("object_manipulation", "uncertain", "unknown")
 
-    # at_ms after everything -> last interval, still no future evidence used
+    # at_ms inside the last interval -> last interval covers it
+    ctx_10500 = client.get(
+        f"/api/cases/{case['id']}/assets/{asset['id']}/context",
+        params={"at_ms": 10500},
+    ).json()
+    assert ctx_10500["interval_start_ms"] == 7000
+    assert ctx_10500["interval_end_ms"] == 11000
+
+    # Review corr. 3: at_ms in an UNOBSERVED gap (past interval end) -> honest
+    # unknown, prior state NOT carried indefinitely.
     ctx_11500 = client.get(
         f"/api/cases/{case['id']}/assets/{asset['id']}/context",
         params={"at_ms": 11500},
     ).json()
-    assert ctx_11500["interval_start_ms"] == 7000
+    assert ctx_11500["activity"] == "unknown"
+    assert ctx_11500["interval_start_ms"] is None
 
     try:
         next(session_gen)
@@ -625,7 +639,8 @@ def test_reducer_min_supporting_and_historical_playhead_no_future_evidence():
     transport = [s for s in states if s["activity"] == "object_transport"]
     assert transport and transport[0]["confidence"] == "uncertain"  # 1 supporting < 2
 
-    # Historical playhead at 4000ms: transport observation (starts at 6000) excluded
+    # Historical playhead at 4000ms (causal live mode): transport observation
+    # (starts at 6000) excluded — no future evidence.
     historical = derive_context_states(
         observations=observations,
         corrections=[],
@@ -633,6 +648,7 @@ def test_reducer_min_supporting_and_historical_playhead_no_future_evidence():
         profile_version=profile.version,
         min_supporting=profile.min_supporting,
         at_ms=4000,
+        derivation_mode="causal",
     )
     assert all(s["start_ms"] <= 4000 for s in historical)
     assert all("object_transport" != s["activity"] or s["confidence"] == "uncertain" for s in historical)

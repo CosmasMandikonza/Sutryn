@@ -82,6 +82,10 @@ def _fmt_ms(ms: int) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _intervals_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
+    return a_start < b_end and b_start < a_end
+
+
 def derive_context_states(
     observations: list[dict],
     corrections: list[dict],
@@ -89,61 +93,95 @@ def derive_context_states(
     profile_version: str,
     min_supporting: int,
     at_ms: int | None = None,
+    derivation_mode: str = "retrospective",
+    source_sha256: str | None = None,
 ) -> list[dict]:
     """
-    Deterministically derive coarse activity state intervals.
+    Deterministically derive coarse activity state intervals (contract §3 as
+    corrected by the d6596e3 source review).
 
-    - `observations`: dicts with id, start_ms, end_ms, activity_candidate, visibility.
-      Only non-null activity candidates within the profile's allowed set are used
-      (already enforced at validation time).
-    - `corrections`: append-only reviewer events applied ON TOP of derived intervals
-      (never silently overriding — each carries reason + actor + revision).
-    - `at_ms`: when provided (historical playhead), only observations whose start
-      occurred at or before at_ms are used — NO future evidence leaks backwards.
-
-    Intervals with fewer than `min_supporting` observations are emitted as
-    `uncertain` with an explicit reason (never as confident activity).
+    Safety semantics:
+      - Only `visible` or `partial` observations may SUPPORT a derived state;
+        `obscured` / `unknown` visibility can never independently confirm activity.
+      - Overlapping duplicate support (same activity, overlapping intervals, e.g.
+        adjacent windows covering the same moment) is DEDUPLICATED — support count
+        reflects distinct non-overlapping evidence, not raw row count.
+      - Conflicting overlapping intervals with DIFFERENT activities are resolved
+        as explicitly `uncertain` (no silent precedence).
+      - Reviewer corrections are scoped to the recording's `source_sha256` and
+        profile version when provided; the LATEST valid revision covering an
+        interval wins and takes precedence over derived states.
+      - `at_ms` + `derivation_mode="causal"`: only observations whose evidence
+        existed at or before the playhead are used (no future evidence).
+        `derivation_mode="retrospective"` (default, recorded review): the full
+        validated timeline is used.
+      - Unobserved gaps are NOT filled: callers get explicit `unknown` rather
+        than the previous state carried indefinitely.
     """
     usable = []
     for obs in observations:
         activity = obs.get("activity_candidate")
         if not activity:
             continue
-        if at_ms is not None and obs["start_ms"] > at_ms:
-            continue  # historical playhead: exclude future evidence
+        visibility = str(obs.get("visibility") or "unknown").lower()
+        if visibility in ("obscured", "unknown"):
+            continue  # cannot independently support a derived state
+        if at_ms is not None and derivation_mode == "causal" and obs["start_ms"] > at_ms:
+            continue  # causal live mode: no future evidence
+        if source_sha256 and obs.get("source_sha256") and obs["source_sha256"] != source_sha256:
+            continue  # stale observation from a replaced recording
         usable.append(obs)
     usable.sort(key=lambda o: (o["start_ms"], o["end_ms"]))
 
     # Group consecutive same-activity observations within the merge gap
     grouped: list[list[dict]] = []
     for obs in usable:
-        if grouped:
-            last_group = grouped[-1]
-            last = last_group[-1]
+        placed = False
+        for group in grouped:
+            last = group[-1]
             same_activity = last["activity_candidate"] == obs["activity_candidate"]
             within_gap = obs["start_ms"] - last["end_ms"] <= STATE_MERGE_GAP_MS
             if same_activity and within_gap:
-                last_group.append(obs)
-                continue
-        grouped.append([obs])
+                group.append(obs)
+                placed = True
+                break
+        if not placed:
+            grouped.append([obs])
 
+    # Deduplicate overlapping duplicate support: adjacent windows covering the
+    # same source moment (near-identical spans, different window) collapse into
+    # one support; same-window observations are genuinely distinct evidence.
     derived: list[dict] = []
     for group in grouped:
-        activity = group[0]["activity_candidate"]
-        start = min(o["start_ms"] for o in group)
-        end = max(o["end_ms"] for o in group)
-        support_ids = [o["id"] for o in group]
-        if len(group) >= min_supporting:
+        kept: list[dict] = []
+        for obs in sorted(group, key=lambda o: (o["start_ms"], o["end_ms"])):
+            duplicate = False
+            for k in kept:
+                if not _intervals_overlap(obs["start_ms"], obs["end_ms"], k["start_ms"], k["end_ms"]):
+                    continue
+                overlap = min(obs["end_ms"], k["end_ms"]) - max(obs["start_ms"], k["start_ms"])
+                smaller = min(obs["end_ms"] - obs["start_ms"], k["end_ms"] - k["start_ms"]) or 1
+                same_window = obs.get("window_id") == k.get("window_id")
+                if smaller > 0 and overlap / smaller >= 0.8 and not same_window:
+                    duplicate = True
+                    break
+            if not duplicate:
+                kept.append(obs)
+        activity = kept[0]["activity_candidate"]
+        start = min(o["start_ms"] for o in kept)
+        end = max(o["end_ms"] for o in kept)
+        support_ids = [o["id"] for o in kept]
+        if len(kept) >= min_supporting:
             derived.append(
                 {
                     "activity": activity,
                     "start_ms": start,
                     "end_ms": end,
                     "supporting_observation_ids": support_ids,
-                    "supporting_count": len(group),
+                    "supporting_count": len(kept),
                     "reason": (
-                        f"{len(group)} validated observations support '{activity}' between "
-                        f"{_fmt_ms(start)} and {_fmt_ms(end)}."
+                        f"{len(kept)} distinct non-overlapping validated observation(s) support "
+                        f"'{activity}' between {_fmt_ms(start)} and {_fmt_ms(end)}."
                     ),
                     "confidence": "derived",
                 }
@@ -151,25 +189,49 @@ def derive_context_states(
         else:
             derived.append(
                 {
-                    # Keep the candidate label visible but explicitly qualified as
-                    # uncertain (below min_supporting) — never presented as a
-                    # confident derived activity.
+                    # Candidate label visible but explicitly qualified as uncertain
+                    # (below min_supporting) — never presented as confident.
                     "activity": activity,
                     "candidate_activity": activity,
                     "start_ms": start,
                     "end_ms": end,
                     "supporting_observation_ids": support_ids,
-                    "supporting_count": len(group),
+                    "supporting_count": len(kept),
                     "reason": (
-                        f"Only {len(group)} supporting observation(s) for '{activity}' — below the "
-                        f"minimum of {min_supporting}; state is explicitly uncertain."
+                        f"Only {len(kept)} distinct supporting observation(s) for '{activity}' — "
+                        f"below the minimum of {min_supporting}; state is explicitly uncertain."
                     ),
                     "confidence": "uncertain",
                 }
             )
 
-    # Apply reviewer corrections ON TOP (each is an auditable append-only event)
+    # Conflicting overlaps: derived intervals with different activities that
+    # overlap in time are BOTH demoted to explicitly uncertain.
+    for i, a in enumerate(derived):
+        for b in derived[i + 1 :]:
+            if a["activity"] != b["activity"] and _intervals_overlap(a["start_ms"], a["end_ms"], b["start_ms"], b["end_ms"]):
+                for s in (a, b):
+                    if s["confidence"] == "derived":
+                        s["confidence"] = "uncertain"
+                        s["reason"] = (
+                            f"Conflicting overlapping evidence ('{a['activity']}' vs '{b['activity']}'); "
+                            "state demoted to explicitly uncertain."
+                        ) + " " + s["reason"]
+
+    # Reviewer corrections: scoped to source hash + profile version when supplied;
+    # LATEST revision covering an interval wins over derived states there.
     for corr in sorted(corrections, key=lambda c: c["revision"]):
+        if source_sha256 and corr.get("source_sha256") and corr["source_sha256"] != source_sha256:
+            continue  # correction recorded against a replaced recording
+        if corr.get("profile_version") and corr["profile_version"] != profile_version:
+            continue  # correction recorded under a different profile version
+        for s in derived:
+            if _intervals_overlap(s["start_ms"], s["end_ms"], corr["start_ms"], corr["end_ms"]):
+                s["confidence"] = "reviewer_correction_superseded"
+                s["reason"] = (
+                    f"Superseded within this interval by reviewer correction revision "
+                    f"{corr['revision']} ('{corr['corrected_activity']}')."
+                )
         derived.append(
             {
                 "activity": corr["corrected_activity"],
@@ -193,15 +255,18 @@ def derive_context_states(
 
 
 def _state_at(states: list[dict], at_ms: int) -> dict | None:
-    """Pick the latest state interval covering at_ms (start <= at_ms <= end)."""
+    """
+    State covering at_ms, or None when at_ms falls in an UNOBSERVED gap.
+
+    Contract-review correction: the previous state is NOT carried indefinitely
+    through gaps — an unobserved interval returns None (rendered as honest
+    `unknown`) so Sentinel can never trigger on unobserved time.
+    """
     covering = [s for s in states if s["start_ms"] <= at_ms <= s["end_ms"]]
-    if covering:
-        return max(covering, key=lambda s: (s["start_ms"], s["confidence"] == "reviewer_correction"))
-    # Between intervals: fall back to the most recent state that STARTED at/before at_ms
-    started = [s for s in states if s["start_ms"] <= at_ms]
-    if started:
-        return max(started, key=lambda s: s["start_ms"])
-    return None
+    if not covering:
+        return None
+    precedence = {"reviewer_correction": 3, "derived": 2, "uncertain": 1, "reviewer_correction_superseded": 0}
+    return max(covering, key=lambda s: (precedence.get(s["confidence"], 0), s["start_ms"]))
 
 
 # ---------------------------------------------------------------------------
@@ -335,9 +400,18 @@ def run_temporal_pipeline(
 
             job.windows_total = len(window_records)
             job.coverage_status = plan.coverage_status
-            job.coverage_note = plan.truncation_note or None
+            # Coverage honesty (review corr. 4): persist ACTUAL sampled intervals
+            # and uncovered gaps, not just the nominal duration boundary.
+            job.coverage_note = json.dumps(
+                {
+                    "truncation": plan.truncation_note or None,
+                    "gaps": plan.gaps,
+                    "sampled_intervals": [[w.start_ms, w.end_ms] for w in plan.windows],
+                }
+            ) if (plan.truncation_note or plan.gaps) else None
             job.prompt_version = TEMPORAL_PROMPT_VERSION
             job.processing_version = TEMPORAL_PROCESSING_VERSION
+            # Source hash freshly computed/revalidated before reuse (review corr. 4)
             job.source_sha256 = sha
             job.updated_at = _now()
             session.add(job)
@@ -492,7 +566,11 @@ def run_temporal_pipeline(
                 obs_ordinal += 1
 
             session.commit()
-            win_rec.status = "completed"
+            # Review corr. 4: a valid provider response with ZERO observations is a
+            # legitimate "completed_empty" (nothing observable in this window) —
+            # distinct from failed (invalid/malformed) and completed (>=1 obs).
+            win_rec.status = "completed_empty" if persisted == 0 else "completed"
+            win_rec.observation_count = persisted
             win_rec.validation_notes = (
                 json.dumps(result.validation_notes + rejected) if (result.validation_notes or rejected) else None
             )
@@ -501,21 +579,19 @@ def run_temporal_pipeline(
             session.commit()
             done_count += 1
 
-        # Final honest job status (contract §3: no completed unless ALL planned windows valid)
-        completed_windows = session.exec(
-            select(TemporalWindowRecord).where(
-                TemporalWindowRecord.job_id == job.id,
-                TemporalWindowRecord.status == "completed",
-            )
+        # Review corr. 4: completed only when ALL planned windows returned VALID
+        # responses; valid-but-empty windows count as processed (distinct status);
+        # any invalid/failed window forces at best `partial`. Provider being
+        # configured is NOT success — the provider must actually have run.
+        all_windows = session.exec(
+            select(TemporalWindowRecord).where(TemporalWindowRecord.job_id == job.id)
         ).all()
-        failed_windows = session.exec(
-            select(TemporalWindowRecord).where(
-                TemporalWindowRecord.job_id == job.id,
-                TemporalWindowRecord.status == "failed",
-            )
-        ).all()
+        completed_windows = [w for w in all_windows if w.status in ("completed", "completed_empty")]
+        empty_windows = [w for w in all_windows if w.status == "completed_empty"]
+        failed_windows = [w for w in all_windows if w.status == "failed"]
 
         job.windows_completed = len(completed_windows)
+        job.windows_empty = len(empty_windows)
         job.windows_failed = len(failed_windows)
         if failed_windows and completed_windows:
             job.status = "partial"
@@ -527,12 +603,16 @@ def run_temporal_pipeline(
         job.progress_percent = 100
         job.completed_at = _now()
         job.updated_at = _now()
+        provider_ready = inference_provider.is_configured() or getattr(inference_provider, "_client_factory", None) is not None
         job.ai_inference_status = (
-            "not_configured" if not inference_provider.is_configured() and getattr(inference_provider, "_client_factory", None) is None else "completed"
+            ("completed" if job.status == "completed" else "partial" if job.status == "partial" else "failed")
+            if provider_ready
+            else "not_configured"
         )
+        empty_note = f"; {len(empty_windows)} window(s) valid but empty (no observable evidence)" if empty_windows else ""
         job.ai_inference_message = (
             f"Temporal inference: {job.windows_completed}/{job.windows_total} windows processed "
-            f"({job.windows_failed} failed); coverage {job.coverage_status}."
+            f"({job.windows_failed} failed){empty_note}; coverage {job.coverage_status}."
         )
         session.add(job)
         session.commit()
@@ -545,7 +625,7 @@ def run_temporal_pipeline(
         )
         session.commit()
         _build_state_snapshots(session, job, profile)
-        _sync_media_observations(session, job, profile)
+        _sync_media_observations(session, job, profile, source_sha256=sha)
 
         # Refresh FTS5 evidence index
         LocalSQLiteFTSMemoryEngine(session).index(job.case_id, job.asset_id)
@@ -568,6 +648,7 @@ def _build_state_snapshots(session: Session, job: ProcessingJob, profile) -> Non
             "end_ms": o.end_ms,
             "activity_candidate": o.activity_candidate,
             "visibility": o.visibility,
+            "window_id": str(o.window_id),
         }
         for o in obs_rows
     ]
@@ -579,6 +660,8 @@ def _build_state_snapshots(session: Session, job: ProcessingJob, profile) -> Non
             "corrected_activity": c.corrected_activity,
             "reason": c.reason,
             "actor": c.actor,
+            "source_sha256": c.source_sha256,
+            "profile_version": c.profile_version,
         }
         for c in corrections
     ]
@@ -588,6 +671,7 @@ def _build_state_snapshots(session: Session, job: ProcessingJob, profile) -> Non
         profile_id=job.profile_id,
         profile_version=job.profile_version,
         min_supporting=profile.min_supporting,
+        source_sha256=job.source_sha256,
     )
     for s in states:
         session.add(
@@ -609,30 +693,82 @@ def _build_state_snapshots(session: Session, job: ProcessingJob, profile) -> Non
     session.commit()
 
 
-def _sync_media_observations(session: Session, job: ProcessingJob, profile) -> None:
+def _sync_media_observations(
+    session: Session, job: ProcessingJob, profile, source_sha256: str | None = None
+) -> None:
     """
     Mirror validated temporal observations into MediaObservation rows for the
     existing Evidence search / FTS5 indexing path (modality="ai_observation").
-    Idempotent per job: previous mirrors for this job are replaced.
+
+    Citation-stability fix (review corr. 4): mirrors are UPSERTED 1:1 keyed to
+    their TemporalObservation id (stored in metadata_json), so re-syncs and
+    retries PRESERVE MediaObservation IDs and therefore stable FTS citation
+    identifiers. Mirrors whose source recording was replaced (hash mismatch)
+    are invalidated and removed rather than silently reused.
     """
-    session.exec(
-        __import__("sqlalchemy").text(
-            "DELETE FROM mediaobservation WHERE job_id = :jid AND modality = 'ai_observation'"
-        ).bindparams(jid=str(job.id))
-    )
-    session.commit()
+    asset = session.get(VideoAsset, job.asset_id)
+    current_hash = source_sha256 or (asset.source_sha256 if asset else None)
 
     temporal_obs = session.exec(
         select(TemporalObservation).where(TemporalObservation.job_id == job.id)
     ).all()
-    if not temporal_obs:
-        return
+    keep_ids: set[str] = set()
+
+    existing_mirrors = session.exec(
+        select(MediaObservation).where(
+            MediaObservation.job_id == job.id,
+            MediaObservation.modality == "ai_observation",
+        )
+    ).all()
+    mirrors_by_temporal_id: dict[str, MediaObservation] = {}
+    for m in existing_mirrors:
+        try:
+            meta = json.loads(m.metadata_json or "{}")
+        except json.JSONDecodeError:
+            continue
+        tid = meta.get("temporal_observation_id")
+        if tid:
+            mirrors_by_temporal_id[tid] = m
 
     for o in temporal_obs:
+        # Source-replacement invalidation: stale mirrors are removed, not reused
+        if current_hash and o.source_sha256 and o.source_sha256 != current_hash:
+            stale = mirrors_by_temporal_id.get(str(o.id))
+            if stale:
+                session.delete(stale)
+            continue
+
         instruments = json.loads(o.visible_instruments_json or "[]")
         actions = json.loads(o.visible_actions_json or "[]")
-        session.add(
-            MediaObservation(
+        metadata = {
+            "model": o.model,
+            "model_generated": True,
+            "visibility": o.visibility,
+            "visible_instruments": instruments,
+            "visible_actions": actions,
+            "activity_candidate": o.activity_candidate,
+            "uncertainty_note": o.uncertainty_note,
+            "confidence_note": "model_relevance_is_not_clinical_truth",
+            "relevance_is_not_truth": True,
+            "source_sha256": o.source_sha256,
+            "prompt_version": o.prompt_version,
+            "processing_version": o.processing_version,
+            "pipeline": "temporal",
+            "temporal_observation_id": str(o.id),  # stable upsert key
+        }
+
+        match = mirrors_by_temporal_id.get(str(o.id))
+        if match:
+            match.source_media_time_ms = o.start_ms
+            match.end_media_time_ms = o.end_ms
+            match.summary = o.description
+            match.provider = o.provider
+            match.metadata_json = json.dumps(metadata)
+            match.received_at = _now()
+            session.add(match)
+            keep_ids.add(str(match.id))
+        else:
+            new_row = MediaObservation(
                 case_id=o.case_id,
                 asset_id=o.asset_id,
                 job_id=o.job_id,
@@ -642,25 +778,21 @@ def _sync_media_observations(session: Session, job: ProcessingJob, profile) -> N
                 received_at=_now(),
                 provider=o.provider,
                 summary=o.description,
-                metadata_json=json.dumps(
-                    {
-                        "model": o.model,
-                        "model_generated": True,
-                        "visibility": o.visibility,
-                        "visible_instruments": instruments,
-                        "visible_actions": actions,
-                        "activity_candidate": o.activity_candidate,
-                        "uncertainty_note": o.uncertainty_note,
-                        "confidence_note": "model_relevance_is_not_clinical_truth",
-                        "relevance_is_not_truth": True,
-                        "source_sha256": o.source_sha256,
-                        "prompt_version": o.prompt_version,
-                        "processing_version": o.processing_version,
-                        "pipeline": "temporal",
-                    }
-                ),
+                metadata_json=json.dumps(metadata),
             )
-        )
+            session.add(new_row)
+            session.flush()
+            keep_ids.add(str(new_row.id))
+
+    # Remove mirrors of this job that no longer map to a temporal observation
+    for m in existing_mirrors:
+        try:
+            meta = json.loads(m.metadata_json or "{}")
+        except json.JSONDecodeError:
+            continue
+        tid = meta.get("temporal_observation_id")
+        if tid and tid not in keep_ids:
+            session.delete(m)
     session.commit()
 
 

@@ -171,10 +171,24 @@ def start_processing(
     ).all()
 
     if not req.force_reprocess and prior_jobs:
+        # Review corr. 1: idempotency compares the FULL configuration identity —
+        # mode, profile id/version, and window params — not merely sampling_fps.
+        # A completed job is reused ONLY when the requested configuration matches;
+        # changing profile or mode correctly starts fresh work. A queued/running
+        # job (any config) conflicts: return it rather than stacking duplicates.
         latest = prior_jobs[0]
         if latest.status in ("queued", "running"):
             return _job_to_read(latest)
-        if latest.status == "completed" and abs(latest.sampling_fps - req.sampling_fps) < 1e-6:
+        same_config = (
+            latest.mode == req.mode
+            and abs(latest.sampling_fps - req.sampling_fps) < 1e-6
+            and (latest.profile_id or DEFAULT_PROFILE_ID) == profile.id
+            and (latest.profile_version or "") == profile.version
+            and latest.window_ms == req.window_seconds * 1000
+            and latest.overlap_ms == req.overlap_seconds * 1000
+            and abs(latest.window_sample_fps - req.window_sample_fps) < 1e-6
+        )
+        if latest.status == "completed" and same_config:
             return _job_to_read(latest)
 
     attempt_count = (prior_jobs[0].attempt_count + 1) if prior_jobs else 1
@@ -403,13 +417,16 @@ def _load_temporal_context(
 
 
 def _state_at_local(states: list[dict], at_ms: int) -> Optional[dict]:
+    """
+    Review corr. 3: return the state whose interval COVERS at_ms, or None when
+    at_ms falls in an unobserved gap — the prior state is never carried
+    indefinitely through unobserved time (honest unknown).
+    """
     covering = [s for s in states if s["start_ms"] <= at_ms <= s["end_ms"]]
-    if covering:
-        return max(covering, key=lambda s: (s["start_ms"], s["confidence"] == "reviewer_correction"))
-    started = [s for s in states if s["start_ms"] <= at_ms]
-    if started:
-        return max(started, key=lambda s: s["start_ms"])
-    return None
+    if not covering:
+        return None
+    precedence = {"reviewer_correction": 3, "derived": 2, "uncertain": 1}
+    return max(covering, key=lambda s: (precedence.get(s["confidence"], 0), s["start_ms"]))
 
 
 @router.get("/assets/{asset_id}/context", response_model=ContextAtResponse)
@@ -429,6 +446,17 @@ def get_context_at(
     asset, job, observations, corrections = _load_temporal_context(case_id, asset_id, session)
     profile = get_profile(job.profile_id if job else None)
 
+    # Review corr. 3: at_ms is bounded by the actual recording duration.
+    duration_ms = int(asset.duration_seconds * 1000) if asset.duration_seconds else None
+    if duration_ms is not None and at_ms > duration_ms:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "AT_MS_OUT_OF_RANGE",
+                "message": f"at_ms {at_ms} exceeds recording duration {duration_ms}ms.",
+            },
+        )
+
     states = derive_context_states(
         observations=observations,
         corrections=corrections,
@@ -436,6 +464,8 @@ def get_context_at(
         profile_version=profile.version,
         min_supporting=profile.min_supporting,
         at_ms=at_ms,
+        derivation_mode="causal",
+        source_sha256=asset.source_sha256,
     )
     state = _state_at_local(states, at_ms)
 
@@ -666,6 +696,11 @@ def add_context_correction(
         corrected_activity=payload.corrected_activity,
         reason=payload.reason,
         actor=payload.actor,
+        # Corrections are scoped to the recording content + profile version so
+        # they never silently apply to a replaced source or changed profile.
+        source_sha256=asset.source_sha256,
+        profile_id=profile.id,
+        profile_version=profile.version,
     )
     session.add(correction)
     session.commit()

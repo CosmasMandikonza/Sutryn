@@ -94,6 +94,7 @@ class ProcessingJob(SQLModel, table=True):
     profile_version: str = Field(default="1.0.0")
     windows_total: int = Field(default=0)
     windows_completed: int = Field(default=0)
+    windows_empty: int = Field(default=0)
     windows_failed: int = Field(default=0)
     coverage_status: str = Field(default="pending")  # pending | complete | partial
     source_sha256: Optional[str] = Field(default=None)
@@ -144,6 +145,7 @@ class TemporalWindowRecord(SQLModel, table=True):
     processing_version: Optional[str] = Field(default=None)
     validation_notes: Optional[str] = Field(default=None)
     error_message: Optional[str] = Field(default=None)
+    observation_count: int = Field(default=0)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 
@@ -221,6 +223,9 @@ class ContextCorrection(SQLModel, table=True):
     corrected_activity: str
     reason: str
     actor: str = "local_reviewer"
+    source_sha256: Optional[str] = Field(default=None)
+    profile_id: Optional[str] = Field(default=None)
+    profile_version: Optional[str] = Field(default=None)
     created_at: datetime = Field(default_factory=_now)
 
 
