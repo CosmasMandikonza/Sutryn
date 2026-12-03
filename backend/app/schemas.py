@@ -72,6 +72,7 @@ class VideoAssetRead(BaseModel):
     source_url: Optional[str] = None
     source_notes: Optional[str] = None
     license_review_status: Optional[str] = None
+    source_sha256: Optional[str] = None
     # Computed at serialization time — not stored in DB
     stream_url: str
     created_at: datetime
@@ -102,9 +103,16 @@ class UploadResponse(BaseModel):
 
 
 class ProcessingRequest(BaseModel):
+    # Pipeline mode: "frames" (legacy deterministic) | "temporal" (Issue #8)
+    mode: str = Field(default="frames", pattern="^(frames|temporal)$")
     sampling_fps: float = Field(default=0.5, ge=0.1, le=2.0)
     max_frames: int = Field(default=60, ge=1, le=120)
     force_reprocess: bool = Field(default=False)
+    # Temporal mode parameters (contract §3 engineering defaults, validated server-side)
+    profile_id: Optional[str] = Field(default=None, max_length=64)
+    window_seconds: int = Field(default=8, ge=4, le=20)
+    overlap_seconds: int = Field(default=2, ge=0, le=4)
+    window_sample_fps: float = Field(default=2.0, ge=0.5, le=4.0)
 
 
 class ProcessingJobRead(BaseModel):
@@ -114,9 +122,24 @@ class ProcessingJobRead(BaseModel):
     status: str
     current_step: str
     progress_percent: int
+    mode: str = "frames"
     sampling_fps: float
     max_frames: int
     frames_extracted: int
+    # Temporal mode fields (Issue #8)
+    window_ms: Optional[int] = None
+    overlap_ms: Optional[int] = None
+    window_sample_fps: Optional[float] = None
+    profile_id: Optional[str] = None
+    profile_version: Optional[str] = None
+    windows_total: int = 0
+    windows_completed: int = 0
+    windows_failed: int = 0
+    coverage_status: str = "pending"
+    coverage_note: Optional[str] = None
+    source_sha256: Optional[str] = None
+    prompt_version: Optional[str] = None
+    processing_version: Optional[str] = None
     has_audio: Optional[bool]
     audio_extracted: bool
     audio_url: Optional[str] = None
@@ -213,6 +236,109 @@ class MemoryIndexStatusRead(BaseModel):
     videodb_configured: bool
     gemini_configured: bool
     message: str
+
+
+# ---------------------------------------------------------------------------
+# Temporal Context / Timeline / Corrections schemas (Issue #8, contract §3)
+# ---------------------------------------------------------------------------
+
+
+class ContextCorrectionRequest(BaseModel):
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(gt=0)
+    corrected_activity: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=500)
+    actor: str = Field(default="local_reviewer", max_length=64)
+    expected_revision: int = Field(ge=0)
+
+
+class ContextCorrectionRead(BaseModel):
+    id: UUID
+    case_id: UUID
+    asset_id: UUID
+    revision: int
+    start_ms: int
+    end_ms: int
+    corrected_activity: str
+    reason: str
+    actor: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ContextStateRead(BaseModel):
+    activity: str
+    start_ms: int
+    end_ms: int
+    supporting_observation_ids: list[UUID]
+    supporting_count: int
+    reason: str
+    confidence: str  # derived | uncertain | reviewer_correction
+    profile_id: str
+    profile_version: str
+
+
+class ContextObservationRead(BaseModel):
+    id: UUID
+    start_ms: int
+    end_ms: int
+    description: str
+    visibility: str
+    activity_candidate: Optional[str] = None
+    uncertainty_note: Optional[str] = None
+    provider: str
+    model: Optional[str] = None
+
+
+class ContextWindowRead(BaseModel):
+    id: UUID
+    ordinal: int
+    start_ms: int
+    end_ms: int
+    status: str
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    validation_notes: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+class ContextAtResponse(BaseModel):
+    case_id: UUID
+    asset_id: UUID
+    at_ms: int
+    activity: str  # coarse activity | uncertain | unknown
+    interval_start_ms: Optional[int] = None
+    interval_end_ms: Optional[int] = None
+    supporting_observation_ids: list[UUID] = []
+    supporting_count: int = 0
+    reason: str
+    confidence: str
+    profile_id: str
+    profile_version: str
+    derived_from: str  # "historical_observations_only" | "full_timeline"
+    observation: Optional[ContextObservationRead] = None
+
+
+class ContextTimelineResponse(BaseModel):
+    case_id: UUID
+    asset_id: UUID
+    profile_id: str
+    profile_version: str
+    mode: str
+    job_id: Optional[UUID] = None
+    job_status: Optional[str] = None
+    coverage_status: str  # pending | complete | partial
+    coverage_note: Optional[str] = None
+    coverage_start_ms: int = 0
+    coverage_end_ms: int = 0
+    windows_total: int = 0
+    windows_completed: int = 0
+    windows_failed: int = 0
+    duration_ms: Optional[int] = None
+    states: list[ContextStateRead] = []
+    observations: list[ContextObservationRead] = []
+    windows: list[ContextWindowRead] = []
 
 
 # ---------------------------------------------------------------------------

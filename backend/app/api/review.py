@@ -1,0 +1,397 @@
+from __future__ import annotations
+
+"""
+Sentinel review / briefing / capture / report API (Issues #10 & #12, contract §6).
+
+Routes adapted to the existing `/cases/{case_id}` prefix convention.
+"""
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlmodel import Session, select
+
+from app.config import get_settings
+from app.db import get_session
+from app.models import ProcessingJob, TemporalObservation, VideoAsset
+from app.models_review import (
+    CheckpointDefinition,
+    CheckpointInstance,
+    ReviewDecision,
+    SourceCapture,
+)
+from app.services.storage import get_absolute_path, _media_root
+
+router = APIRouter(prefix="/cases/{case_id}", tags=["review"])
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _require_case(case_id: UUID, session: Session) -> None:
+    if not session.get(Case, case_id):
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})
+
+
+# ---------------------------------------------------------------------------
+# Simulation Briefing
+# ---------------------------------------------------------------------------
+
+
+@router.get("/briefing")
+def get_briefing(case_id: UUID, session: Session = Depends(get_session)):
+    """Structured briefing from actual entered case info — no fabricated vitals."""
+    from app.models import Case
+
+    case = session.get(Case, case_id)
+    if not case:
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})
+    return {
+        "case_id": str(case.id),
+        "title": case.title or "Not provided",
+        "procedure_type": case.procedure_type or "Not provided",
+        "description": case.description or "Not provided",
+        "simulation_objectives": "Not provided",
+        "equipment_notes": "Not provided",
+        "status": "simulation_only",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Checkpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/checkpoints", response_model=List[dict])
+def list_checkpoints(case_id: UUID, session: Session = Depends(get_session)):
+    _require_case(case_id, session)
+    rows = session.exec(
+        select(CheckpointInstance).where(CheckpointInstance.case_id == case_id)
+    ).all()
+    return [
+        {
+            "id": str(c.id),
+            "asset_id": str(c.asset_id),
+            "definition_id": str(c.definition_id),
+            "status": c.status,
+            "start_ms": c.start_ms,
+            "end_ms": c.end_ms,
+            "evidence_ids": json.loads(c.evidence_ids),
+            "source_sha256": c.source_sha256,
+            "created_at": c.created_at.isoformat(),
+        }
+        for c in rows
+    ]
+
+
+@router.post("/checkpoints/generate", response_model=List[dict])
+def generate_checkpoints(case_id: UUID, session: Session = Depends(get_session)):
+    """
+    Generate checkpoint candidates from validated temporal observations matched
+    to educator-defined checkpoint definitions. Only fires when actual validated
+    supporting evidence exists — never from absence of evidence.
+    """
+    _require_case(case_id, session)
+
+    # Load educator-defined checkpoint definitions
+    definitions = session.exec(select(CheckpointDefinition)).all()
+    if not definitions:
+        # Seed a default non-clinical checkpoint definition for peg_transfer
+        seed = CheckpointDefinition(
+            profile_id="peg_transfer",
+            profile_version="1.0.0",
+            trigger_activity="object_transport",
+            review_question="Review this object transfer — was it visible and controlled?",
+            required_evidence_count=1,
+        )
+        session.add(seed)
+        session.commit()
+        session.refresh(seed)
+        definitions = [seed]
+
+    generated = []
+    for asset in session.exec(select(VideoAsset).where(VideoAsset.case_id == case_id)).all():
+        latest_temporal = session.exec(
+            select(ProcessingJob)
+            .where(
+                ProcessingJob.case_id == case_id,
+                ProcessingJob.asset_id == asset.id,
+                ProcessingJob.mode == "temporal",
+                ProcessingJob.status.in_(("completed", "partial")),
+            )
+            .order_by(ProcessingJob.created_at.desc())
+        ).first()
+        if latest_temporal is None:
+            continue
+
+        obs_rows = session.exec(
+            select(TemporalObservation).where(TemporalObservation.job_id == latest_temporal.id)
+        ).all()
+
+        for d in definitions:
+            if d.profile_id != latest_temporal.profile_id:
+                continue
+            matching = [
+                o
+                for o in obs_rows
+                if o.activity_candidate == d.trigger_activity
+                and o.visibility in ("visible", "partial")
+            ]
+            if len(matching) < d.required_evidence_count:
+                continue
+
+            # Check if a checkpoint already exists for this definition + evidence span
+            evidence_ids = json.dumps([str(o.id) for o in matching])
+            start_ms = min(o.start_ms for o in matching)
+            end_ms = max(o.end_ms for o in matching)
+
+            existing = session.exec(
+                select(CheckpointInstance).where(
+                    CheckpointInstance.case_id == case_id,
+                    CheckpointInstance.definition_id == d.id,
+                    CheckpointInstance.start_ms == start_ms,
+                )
+            ).first()
+            if existing:
+                continue  # idempotent — already generated
+
+            cp = CheckpointInstance(
+                case_id=case_id,
+                asset_id=asset.id,
+                definition_id=d.id,
+                evidence_ids=evidence_ids,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                source_sha256=asset.source_sha256,
+            )
+            session.add(cp)
+            session.commit()
+            session.refresh(cp)
+            generated.append({"id": str(cp.id), "status": cp.status, "start_ms": cp.start_ms})
+
+    return generated
+
+
+class ReviewDecisionRequest(BaseModel):
+    decision: str = Field(pattern="^(confirmed|dismissed|unresolved)$")
+    note: Optional[str] = Field(default=None, max_length=500)
+    actor: str = Field(default="local_reviewer", max_length=64)
+    expected_revision: int = Field(ge=0)
+
+
+@router.post("/checkpoints/{checkpoint_id}/decisions", response_model=dict, status_code=201)
+def add_review_decision(
+    case_id: UUID,
+    checkpoint_id: UUID,
+    payload: ReviewDecisionRequest,
+    session: Session = Depends(get_session),
+):
+    """Append-only review decision with optimistic concurrency."""
+    cp = session.get(CheckpointInstance, checkpoint_id)
+    if not cp or cp.case_id != case_id:
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": "Checkpoint not found"})
+
+    current_revision = len(
+        session.exec(
+            select(ReviewDecision).where(ReviewDecision.checkpoint_id == checkpoint_id)
+        ).all()
+    )
+    if payload.expected_revision != current_revision:
+        raise HTTPException(409, detail={"code": "STALE_REVISION", "message": f"Expected {payload.expected_revision}, current {current_revision}"})
+
+    decision = ReviewDecision(
+        checkpoint_id=checkpoint_id,
+        case_id=case_id,
+        revision=current_revision + 1,
+        decision=payload.decision,
+        note=payload.note,
+        actor=payload.actor,
+    )
+    session.add(decision)
+    cp.status = payload.decision
+    cp.state_revision = current_revision + 1
+    cp.updated_at = _now()
+    session.add(cp)
+    session.commit()
+    session.refresh(decision)
+    return {
+        "id": str(decision.id),
+        "checkpoint_id": str(checkpoint_id),
+        "revision": decision.revision,
+        "decision": decision.decision,
+        "note": decision.note,
+        "actor": decision.actor,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Source Captures
+# ---------------------------------------------------------------------------
+
+
+class CaptureRequest(BaseModel):
+    asset_id: str
+    at_ms: int = Field(ge=0)
+    note: Optional[str] = Field(default=None, max_length=500)
+    actor: str = Field(default="local_reviewer", max_length=64)
+
+
+@router.post("/captures", response_model=dict, status_code=201)
+def create_source_capture(
+    case_id: UUID,
+    payload: CaptureRequest,
+    session: Session = Depends(get_session),
+):
+    """Server-generated durable source-frame capture with verified storage."""
+    from app.services.temporal import _extract_single_frame, _ffmpeg_path, compute_source_sha256
+    import shutil
+
+    aid = UUID(payload.asset_id)
+    asset = session.get(VideoAsset, aid)
+    if not asset or asset.case_id != case_id:
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": "Asset not found"})
+    if asset.status != "ready":
+        raise HTTPException(422, detail={"code": "ASSET_NOT_PLAYABLE", "message": "Recording failed validation"})
+
+    source_path = get_absolute_path(asset.relative_path)
+    duration_ms = int(asset.duration_seconds * 1000) if asset.duration_seconds else 0
+    if payload.at_ms > duration_ms:
+        raise HTTPException(422, detail={"code": "AT_MS_OUT_OF_RANGE", "message": f"at_ms exceeds recording duration ({duration_ms}ms)"})
+
+    try:
+        ffmpeg = _ffmpeg_path()
+    except RuntimeError as e:
+        raise HTTPException(503, detail={"code": "FFMPEG_UNAVAILABLE", "message": str(e)})
+
+    # Server-side extraction (verified against source duration)
+    capture_dir = _media_root() / "captures" / str(case_id) / str(aid)
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    at_dt = payload.at_ms / 1000.0
+    img_name = f"capture_{payload.at_ms}ms.jpg"
+    img_path = capture_dir / img_name
+    ok = _extract_single_frame(ffmpeg, source_path, payload.at_ms, img_path)
+    if not ok:
+        raise HTTPException(500, detail={"code": "CAPTURE_FAILED", "message": "FFmpeg frame extraction failed"})
+
+    img_sha = hashlib.sha256(img_path.read_bytes()).hexdigest()
+    source_sha = asset.source_sha256 or compute_source_sha256(source_path)
+    img_rel = f"captures/{case_id}/{aid}/{img_name}"
+
+    capture = SourceCapture(
+        case_id=case_id,
+        asset_id=aid,
+        source_sha256=source_sha,
+        at_ms=payload.at_ms,
+        image_relative_path=img_rel,
+        image_sha256=img_sha,
+        actor=payload.actor,
+        note=payload.note,
+    )
+    session.add(capture)
+    session.commit()
+    session.refresh(capture)
+    return {
+        "id": str(capture.id),
+        "asset_id": str(aid),
+        "at_ms": capture.at_ms,
+        "image_url": f"/media/{img_rel}",
+        "image_sha256": img_sha,
+        "source_sha256": source_sha,
+        "note": capture.note,
+    }
+
+
+@router.get("/captures", response_model=List[dict])
+def list_captures(case_id: UUID, session: Session = Depends(get_session)):
+    _require_case(case_id, session)
+    rows = session.exec(select(SourceCapture).where(SourceCapture.case_id == case_id)).all()
+    return [
+        {
+            "id": str(c.id),
+            "asset_id": str(c.asset_id),
+            "at_ms": c.at_ms,
+            "image_url": f"/media/{c.image_relative_path}",
+            "image_sha256": c.image_sha256,
+            "note": c.note,
+            "created_at": c.created_at.isoformat(),
+        }
+        for c in rows
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Session Report
+# ---------------------------------------------------------------------------
+
+
+@router.get("/reports/draft")
+def get_session_report_draft(case_id: UUID, session: Session = Depends(get_session)):
+    """
+    Deterministic structured report from actual observations, captures, and
+    review decisions. No AI narrative (that requires a validated provider and
+    is not fabricated here). Each finding links to its source timestamp.
+    """
+    _require_case(case_id, session)
+    from app.models import Case
+
+    case = session.get(Case, case_id)
+    assets = session.exec(select(VideoAsset).where(VideoAsset.case_id == case_id)).all()
+    asset_map = {a.id: a for a in assets}
+
+    # Temporal observations from latest temporal job per asset
+    temporal_obs = []
+    for a in assets:
+        latest = session.exec(
+            select(ProcessingJob)
+            .where(
+                ProcessingJob.case_id == case_id,
+                ProcessingJob.asset_id == a.id,
+                ProcessingJob.mode == "temporal",
+                ProcessingJob.status.in_(("completed", "partial")),
+            )
+            .order_by(ProcessingJob.created_at.desc())
+        ).first()
+        if latest:
+            rows = session.exec(select(TemporalObservation).where(TemporalObservation.job_id == latest.id)).all()
+            for o in rows:
+                temporal_obs.append({
+                    "asset_id": str(a.id),
+                    "recording": a.original_filename,
+                    "start_ms": o.start_ms,
+                    "end_ms": o.end_ms,
+                    "description": o.description,
+                    "activity": o.activity_candidate,
+                    "visibility": o.visibility,
+                })
+    temporal_obs.sort(key=lambda x: x["start_ms"])
+
+    captures = session.exec(select(SourceCapture).where(SourceCapture.case_id == case_id)).all()
+    decisions = session.exec(select(ReviewDecision).where(ReviewDecision.case_id == case_id)).all()
+    checkpoints = session.exec(select(CheckpointInstance).where(CheckpointInstance.case_id == case_id)).all()
+
+    return {
+        "case_id": str(case_id),
+        "case_title": case.title if case else "Unknown",
+        "generated_at": _now().isoformat(),
+        "status": "simulation_review_draft",
+        "findings": temporal_obs,
+        "captures": [
+            {"asset_id": str(c.asset_id), "at_ms": c.at_ms, "image_url": f"/media/{c.image_relative_path}", "note": c.note}
+            for c in captures
+        ],
+        "review_decisions": [
+            {"checkpoint_id": str(d.checkpoint_id), "decision": d.decision, "note": d.note, "revision": d.revision}
+            for d in decisions
+        ],
+        "checkpoints": [
+            {"id": str(cp.id), "status": cp.status, "start_ms": cp.start_ms} for cp in checkpoints
+        ],
+        "disclaimer": "Simulation review draft — observations are model-generated or deterministic pixel events; not clinical findings.",
+    }

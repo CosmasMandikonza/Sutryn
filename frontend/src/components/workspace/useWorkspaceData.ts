@@ -32,7 +32,14 @@ export interface WorkspaceDataState {
   searchError: string | null;
   runSearch: (overrideQuery?: string, overrideMode?: MemorySearchMode) => Promise<void>;
   processing: boolean;
-  triggerProcessing: (forceReprocess?: boolean) => Promise<void>;
+  triggerProcessing: (options?: {
+    forceReprocess?: boolean;
+    mode?: "frames" | "temporal";
+    profile_id?: string;
+    window_seconds?: number;
+    overlap_seconds?: number;
+    window_sample_fps?: number;
+  }) => Promise<void>;
   seekTarget: { timeSeconds: number; seq: number } | null;
   seekToMs: (ms: number) => void;
   selectCitation: (assetId: string, startMs: number) => void;
@@ -197,14 +204,31 @@ export function useWorkspaceData(caseId: string | undefined): WorkspaceDataState
   );
 
   const triggerProcessing = useCallback(
-    async (forceReprocess = false) => {
+    async (
+      options?: {
+        forceReprocess?: boolean;
+        mode?: "frames" | "temporal";
+        profile_id?: string;
+        window_seconds?: number;
+        overlap_seconds?: number;
+        window_sample_fps?: number;
+      },
+    ) => {
+      const opts = options ?? {};
+      const mode = opts.mode ?? "frames";
       if (!caseId || !activeAsset) return;
       setProcessing(true);
       try {
         const started = await processingApi.start(caseId, activeAsset.id, {
+          mode,
           sampling_fps: 0.5,
           max_frames: 60,
-          force_reprocess: forceReprocess,
+          force_reprocess: opts.forceReprocess ?? false,
+          // Temporal params (contract corr. 1: explicit profile selection)
+          profile_id: opts.profile_id,
+          window_seconds: opts.window_seconds ?? 8,
+          overlap_seconds: opts.overlap_seconds ?? 2,
+          window_sample_fps: opts.window_sample_fps ?? 2,
         });
         const refreshed = await processingApi.getJob(caseId, started.id);
         if (refreshed.status !== "queued" && refreshed.status !== "running") {

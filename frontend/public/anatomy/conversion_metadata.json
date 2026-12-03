@@ -1,0 +1,56 @@
+{
+  "tool": "trimesh",
+  "source": "BodyParts3D OBJ",
+  "conversions": [
+    {
+      "fj_id": "FJ2541",
+      "fma_id": "FMA7394",
+      "label": "Trachea",
+      "file": "trachea.glb",
+      "vertices": 2607,
+      "faces": 4996,
+      "size_bytes": 123564,
+      "sha256": "9c78ce3236702c4f5c151151a1a3ed8a9a0e6f2f9d0f4b58ac466167f284f084"
+    },
+    {
+      "fj_id": "FJ2539",
+      "fma_id": "FMA7395",
+      "label": "Right main bronchus",
+      "file": "right_main_bronchus.glb",
+      "vertices": 2564,
+      "faces": 4468,
+      "size_bytes": 116156,
+      "sha256": "6c7edaba17f600532909849b4ce8e1436bd489c5bbb1c676b6a451675e36f897"
+    },
+    {
+      "fj_id": "FJ2450",
+      "fma_id": "FMA7396",
+      "label": "Left main bronchus",
+      "file": "left_main_bronchus.glb",
+      "vertices": 2304,
+      "faces": 4136,
+      "size_bytes": 105956,
+      "sha256": "64e50e87c2b6ffb87497a2630ab5da83ae49c5bff35e3873f59e98563f9f9255"
+    },
+    {
+      "fj_id": "FJ2041",
+      "fma_id": "FMA7309",
+      "label": "Right lung",
+      "file": "right_lung.glb",
+      "vertices": 158,
+      "faces": 290,
+      "size_bytes": 8300,
+      "sha256": "367e6309c119de61117054f205dc8aa741e5a270cdf4b45e2b3914481e8b0a69"
+    },
+    {
+      "fj_id": "FJ2441",
+      "fma_id": "FMA7310",
+      "label": "Left lung",
+      "file": "left_lung.glb",
+      "vertices": 631,
+      "faces": 1134,
+      "size_bytes": 29784,
+      "sha256": "dcc32d6b03d5d25cd252e19828726807e8f34723e2f41cafc4e8138b33bd8cbb"
+    }
+  ]
+}

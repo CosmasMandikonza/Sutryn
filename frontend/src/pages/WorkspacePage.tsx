@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -11,19 +11,26 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Upload,
   X,
 } from "lucide-react";
 import { HaloSegmented } from "../components/ui/halo-segmented";
+import { AnatomyStage } from "../components/workspace/AnatomyStage";
 import {
   PrecisionVideoStage,
   type PlaybackTelemetry,
 } from "../components/workspace/PrecisionVideoStage";
 import { useWorkspaceData } from "../components/workspace/useWorkspaceData";
 import { UploadZone } from "../components/video/UploadZone";
-import type { MediaObservation, MemoryCitation, MemorySearchMode } from "../lib/types";
+import type {
+  AnatomyAssetManifest,
+  MediaObservation,
+  MemoryCitation,
+  MemorySearchMode,
+} from "../lib/types";
 
-type InspectorTab = "evidence" | "frames" | "media";
+type InspectorTab = "evidence" | "frames" | "media" | "anatomy";
 
 interface SelectedMoment {
   key: string;
@@ -74,8 +81,11 @@ export function WorkspacePage() {
   const [activeTab, setActiveTab] = useState<InspectorTab>("evidence");
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [uploadDrawerOpen, setUploadDrawerOpen] = useState(false);
+  const [anatomyManifest, setAnatomyManifest] = useState<AnatomyAssetManifest | null>(null);
+  const [anatomyError, setAnatomyError] = useState<string | null>(null);
   const [playheadMs, setPlayheadMs] = useState(0);
   const [selectedMoment, setSelectedMoment] = useState<SelectedMoment | null>(null);
+  const [profileId, setProfileId] = useState("generic_simulation");
   const [playback, setPlayback] = useState<PlaybackTelemetry>({ status: "loading", error: null });
   // Null = auto (expanded normally, auto-collapsed when search results are active)
   const [filmstripManualOpen, setFilmstripManualOpen] = useState<boolean | null>(null);
@@ -84,10 +94,30 @@ export function WorkspacePage() {
     setPlayback(next);
   }, []);
 
+  useEffect(() => {
+    if (activeTab !== "anatomy" || anatomyManifest || anatomyError) return;
+    let cancelled = false;
+    fetch("/anatomy/manifest.json")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((m: AnatomyAssetManifest) => {
+        if (!cancelled) setAnatomyManifest(m);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setAnatomyError(err.message || "Failed to load anatomy manifest");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, anatomyManifest, anatomyError]);
+
   const mediaOk = ws.activeAsset?.media_status === "validated";
   const hasPlaybackError = playback.status === "error" && playback.error !== null;
   const aiOnline = ws.latestJob?.ai_inference_status === "completed";
   const indexedCount = ws.memoryStatus?.indexed_document_count ?? 0;
+  // Contract §3 defect fix: AI citations must reflect ONLY model-generated
+  // observations, never the total indexed event count (which includes
+  // deterministic FFmpeg scene/audio events).
+  const aiCitationCount = ws.memoryStatus?.ai_observations_count ?? 0;
 
   const hasActiveSearch = ws.searchResult !== null;
   const filmstripExpanded = filmstripManualOpen !== null ? filmstripManualOpen : !hasActiveSearch;
@@ -99,9 +129,9 @@ export function WorkspacePage() {
       ? "Media validation failed"
       : hasPlaybackError
         ? "Playback error · Details"
-        : aiOnline
-          ? `Media verified · ${indexedCount} AI citations`
-          : `Media verified · AI offline`;
+      : aiOnline
+        ? `Media verified · ${aiCitationCount} AI citations`
+        : `Media verified · AI offline`;
 
   // Explicit DB-persisted source provenance (never inferred from filename)
   const hasExplicitProvenance = !!(
@@ -475,21 +505,57 @@ export function WorkspacePage() {
                     </span>
                   </button>
 
-                  {ws.frameObservations.length === 0 && ws.activeAsset.status !== "failed" && (
-                    <button
-                      type="button"
-                      disabled={ws.processing}
-                      onClick={() => ws.triggerProcessing(false)}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#3A99AA] disabled:opacity-45"
-                      style={{
-                        background: "var(--rad-accent)",
-                        color: "#041015",
-                        border: "none",
-                      }}
-                    >
-                      <RefreshCw size={12} className={ws.processing ? "animate-spin" : ""} />
-                      <span>{ws.processing ? "Extracting…" : "Extract frames"}</span>
-                    </button>
+                  {ws.activeAsset.status !== "failed" && (
+                    <div className="flex items-center gap-2">
+                      {/* Explicit procedure-profile selection (contract corr. 1) */}
+                      <select
+                        value={profileId}
+                        onChange={(e) => setProfileId(e.target.value)}
+                        aria-label="Procedure profile for temporal analysis"
+                        className="text-xs px-2 py-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                        style={{
+                          background: "var(--rad-surface)",
+                          color: "var(--rad-ink-secondary)",
+                          border: "1px solid var(--rad-border)",
+                        }}
+                      >
+                        <option value="generic_simulation">Profile: Generic</option>
+                        <option value="peg_transfer">Profile: Peg transfer</option>
+                        <option value="suture_and_knot">Profile: Suture &amp; knot</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={ws.processing}
+                        onClick={() => ws.triggerProcessing({ mode: "frames" })}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] disabled:opacity-45"
+                        style={{
+                          background: "var(--rad-surface-elevated)",
+                          color: "var(--rad-ink)",
+                          border: "1px solid var(--rad-border-strong)",
+                        }}
+                      >
+                        <RefreshCw size={12} className={ws.processing ? "animate-spin" : ""} />
+                        <span>Extract frames</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={ws.processing}
+                        onClick={() =>
+                          ws.triggerProcessing({ mode: "temporal", profile_id: profileId })
+                        }
+                        className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#3A99AA] disabled:opacity-45"
+                        style={{
+                          background: "var(--rad-accent)",
+                          color: "#041015",
+                          border: "none",
+                        }}
+                      >
+                        <Search size={12} className={ws.processing ? "animate-spin" : ""} />
+                        <span>{ws.processing ? "Analyzing…" : "Analyze timeline"}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -622,6 +688,15 @@ export function WorkspacePage() {
                     <span className="inline-flex items-center gap-1.5">
                       <Film size={13} />
                       <span>Media ({ws.assets.length})</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "anatomy",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <ShieldCheck size={13} />
+                      <span className="hidden xl:inline">Anatomy</span>
                     </span>
                   ),
                 },
@@ -977,7 +1052,7 @@ export function WorkspacePage() {
                     <button
                       type="button"
                       disabled={ws.processing}
-                      onClick={() => ws.triggerProcessing(true)}
+                      onClick={() => ws.triggerProcessing({ forceReprocess: true })}
                       className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
                       style={{ color: "var(--rad-accent-text)" }}
                     >
@@ -1126,7 +1201,7 @@ export function WorkspacePage() {
                         <button
                           type="button"
                           disabled={ws.processing}
-                          onClick={() => ws.triggerProcessing(true)}
+                          onClick={() => ws.triggerProcessing({ forceReprocess: true })}
                           className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline disabled:opacity-45"
                           style={{ color: "var(--rad-accent-text)" }}
                         >
@@ -1231,6 +1306,34 @@ export function WorkspacePage() {
                     <Upload size={14} style={{ color: "var(--rad-accent-text)" }} />
                     <span>Upload another simulation recording (MP4 / WebM)</span>
                   </button>
+                )}
+              </div>
+            )}
+
+            {/* TAB 4: REFERENCE ANATOMY (Issue #9, Workstream B) */}
+            {activeTab === "anatomy" && (
+              <div className="flex flex-col gap-3 min-w-0">
+                {anatomyError && (
+                  <div
+                    className="text-sm px-3.5 py-2.5 rounded-xl"
+                    style={{
+                      color: "#FCA5A5",
+                      background: "rgba(239, 68, 68, 0.10)",
+                      border: "1px solid rgba(239, 68, 68, 0.25)",
+                    }}
+                    role="alert"
+                  >
+                    Anatomy manifest unavailable: {anatomyError}
+                  </div>
+                )}
+                {anatomyManifest ? (
+                  <AnatomyStage manifest={anatomyManifest} />
+                ) : (
+                  !anatomyError && (
+                    <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
+                      Loading anatomy manifest…
+                    </p>
+                  )
                 )}
               </div>
             )}

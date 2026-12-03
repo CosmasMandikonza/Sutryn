@@ -163,7 +163,16 @@ export const processingApi = {
   start: (
     caseId: string,
     assetId: string,
-    options?: { sampling_fps?: number; max_frames?: number; force_reprocess?: boolean },
+    options?: {
+      mode?: "frames" | "temporal";
+      sampling_fps?: number;
+      max_frames?: number;
+      force_reprocess?: boolean;
+      profile_id?: string;
+      window_seconds?: number;
+      overlap_seconds?: number;
+      window_sample_fps?: number;
+    },
   ): Promise<ProcessingJob> =>
     request(`/api/cases/${caseId}/assets/${assetId}/process`, {
       method: "POST",
