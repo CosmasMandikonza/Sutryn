@@ -8,33 +8,41 @@ import { WorkspacePage } from "./pages/WorkspacePage";
 export default function App() {
   return (
     <BrowserRouter>
-      <AppShell>
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/cases" element={<CasesPage />} />
-          <Route path="/cases/new" element={<NewCasePage />} />
-          <Route path="/cases/:caseId" element={<WorkspacePage />} />
-          <Route
-            path="*"
-            element={
-              <div
-                className="flex flex-col items-center justify-center min-h-[calc(100vh-3rem)] gap-3 text-center"
-              >
-                <p className="text-sm font-medium" style={{ color: "var(--color-ink)" }}>
-                  Page not found
-                </p>
-                <a
-                  href="/"
-                  className="text-xs"
-                  style={{ color: "var(--color-accent)", fontFamily: "var(--font-mono)" }}
-                >
-                  ← Home
-                </a>
-              </div>
-            }
-          />
-        </Routes>
-      </AppShell>
+      <Routes>
+        {/* Full-screen Surgical Radiography workspace (owns its own compact header) */}
+        <Route path="/cases/:caseId" element={<WorkspacePage />} />
+
+        {/* Standard shell routes */}
+        <Route
+          path="*"
+          element={
+            <AppShell>
+              <Routes>
+                <Route path="/" element={<LandingPage />} />
+                <Route path="/cases" element={<CasesPage />} />
+                <Route path="/cases/new" element={<NewCasePage />} />
+                <Route
+                  path="*"
+                  element={
+                    <div className="flex flex-col items-center justify-center min-h-[calc(100vh-3rem)] gap-3 text-center">
+                      <p className="text-sm font-medium" style={{ color: "var(--color-ink)" }}>
+                        Page not found
+                      </p>
+                      <a
+                        href="/"
+                        className="text-xs"
+                        style={{ color: "var(--color-accent)", fontFamily: "var(--font-mono)" }}
+                      >
+                        ← Home
+                      </a>
+                    </div>
+                  }
+                />
+              </Routes>
+            </AppShell>
+          }
+        />
+      </Routes>
     </BrowserRouter>
   );
 }

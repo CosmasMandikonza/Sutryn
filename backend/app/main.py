@@ -69,7 +69,7 @@ def create_app() -> FastAPI:
     #   - ETag / Last-Modified caching headers
     #
     # SIMULATION-ONLY: No user authentication. Do not use with real patient data.
-    @app.get("/media/{file_path:path}")
+    @app.api_route("/media/{file_path:path}", methods=["GET", "HEAD"])
     async def serve_media(file_path: str):
         """
         Serve stored simulation media files and derived artifacts (frames/audio).

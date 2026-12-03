@@ -299,3 +299,41 @@ def test_unconfigured_memory_engine_contract_returns_truthful_state():
     res = engine.search(cid, "clipping cystic artery")
     assert res.status == "not_configured"
     assert res.hits == []
+
+
+def test_royal_society_educational_clip_head_range_and_scene_markers(client):
+    """Regression test for royal_society_microrobot_sim_16s.mp4: HEAD 200, Range 206, 2.08s & 12.40s cuts."""
+    from tests.conftest import TEST_DATA_DIR
+    import pytest
+
+    clip = TEST_DATA_DIR / "royal_society_microrobot_sim_16s.mp4"
+    if not clip.exists():
+        pytest.skip("Royal Society educational excerpt not present")
+
+    case = _create_case(client, "Royal Society Regression")
+    asset = _upload(client, case["id"], "royal_society_microrobot_sim_16s.mp4", clip.read_bytes())
+    assert asset["media_status"] == "validated"
+    assert 15.5 <= asset["duration_seconds"] <= 16.5
+
+    # Verify HEAD and byte-range 206 streaming
+    head = client.head(asset["stream_url"])
+    assert head.status_code == 200
+    assert head.headers.get("accept-ranges", "").lower() == "bytes"
+    rng = client.get(asset["stream_url"], headers={"Range": "bytes=0-65535"})
+    assert rng.status_code == 206
+    assert rng.headers["content-type"] == "video/mp4"
+
+    # Process and verify real scene-transition timestamps (2.08s and 12.40s)
+    job = client.post(
+        f"/api/cases/{case['id']}/assets/{asset['id']}/process",
+        json={"sampling_fps": 0.5, "max_frames": 20},
+    ).json()
+    done = client.get(f"/api/cases/{case['id']}/jobs/{job['id']}").json()
+    assert done["status"] == "completed"
+    scenes = client.get(
+        f"/api/cases/{case['id']}/assets/{asset['id']}/observations",
+        params={"modality": "scene_event"},
+    ).json()
+    times = [s["source_media_time_ms"] for s in scenes]
+    assert any(1900 <= t <= 2300 for t in times), f"Expected ~2080ms cut, got {times}"
+    assert any(12200 <= t <= 12600 for t in times), f"Expected ~12400ms cut, got {times}"

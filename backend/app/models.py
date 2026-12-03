@@ -44,6 +44,14 @@ class VideoAsset(SQLModel, table=True):
     status: str = Field(default="queued")
     error_message: Optional[str] = Field(default=None)
 
+    # Explicit recording provenance & licensing metadata (never inferred from filename)
+    source_attribution: Optional[str] = Field(default=None)
+    source_license: Optional[str] = Field(default=None)
+    source_url: Optional[str] = Field(default=None)
+    source_notes: Optional[str] = Field(default=None)
+    # verified | pending_review | synthetic_internal | unknown
+    license_review_status: Optional[str] = Field(default=None)
+
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 

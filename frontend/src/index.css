@@ -16,6 +16,21 @@
     --color-warning: #f59e0b;
     --color-success: #10b981;
 
+    /* Surgical Radiography Workspace Tokens (Approved Direction A — Issue #13/#14) */
+    --rad-canvas: #071015;
+    --rad-header: #0a151c;
+    --rad-inspector: #0b171f;
+    --rad-surface: #10212b;
+    --rad-surface-elevated: #152b37;
+    --rad-border: rgba(127, 161, 176, 0.2);
+    --rad-border-strong: rgba(71, 175, 193, 0.42);
+    --rad-ink: #edf5f8;
+    --rad-ink-secondary: #bdd4df;
+    --rad-ink-muted: #7fa1b0;
+    --rad-accent: #47afc1;
+    --rad-accent-text: #88d9e6;
+    --rad-accent-soft: rgba(71, 175, 193, 0.15);
+
     /* Typography */
     --font-display: "Instrument Serif", Georgia, serif;
     --font-ui: "Inter Tight", "Inter", system-ui, -apple-system, sans-serif;

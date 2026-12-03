@@ -110,10 +110,13 @@ def test_list_assets_for_case(client):
 # ---------------------------------------------------------------------------
 
 def test_media_stream_url_accessible(client):
-    """The stream_url returned must be accessible via GET and serve video/mp4."""
+    """The stream_url returned must be accessible via GET and HEAD and serve video/mp4."""
     case = _create_case(client)
     upload_resp = _upload(client, case["id"])
     stream_url = upload_resp.json()["stream_url"]
+    head_resp = client.head(stream_url)
+    assert head_resp.status_code == 200
+    assert head_resp.headers.get("accept-ranges", "").lower() == "bytes"
     media_resp = client.get(stream_url)
     assert media_resp.status_code == 200
     assert "video" in media_resp.headers.get("content-type", "")
@@ -242,6 +245,37 @@ def test_stream_url_for_missing_file_returns_404(client, tmp_path):
 # ---------------------------------------------------------------------------
 # Oversized upload — HTTP 413 and no partial file on disk
 # ---------------------------------------------------------------------------
+
+def test_upload_explicit_provenance_persists_without_filename_reliance(client):
+    """Explicit source attribution/license metadata persists in DB and updates cleanly via PATCH."""
+    case = _create_case(client, "Provenance Test Case")
+    resp = client.post(
+        f"/api/cases/{case['id']}/assets",
+        files={"file": ("arbitrary_clip_01.mp4", io.BytesIO(read_video_a()), "video/mp4")},
+        data={
+            "source_attribution": "The Royal Society",
+            "source_license": "CC BY 3.0",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Eye_surgery_with_micro-robots_-_The_Royal_Society.webm",
+            "source_notes": "Ophthalmic phantom micro-robotics educational demonstration (16s edited excerpt).",
+            "license_review_status": "pending_review",
+        },
+    )
+    assert resp.status_code == 201
+    asset = resp.json()["asset"]
+    assert asset["source_attribution"] == "The Royal Society"
+    assert asset["source_license"] == "CC BY 3.0"
+    assert asset["license_review_status"] == "pending_review"
+
+    patch_resp = client.patch(
+        f"/api/cases/{case['id']}/assets/{asset['id']}/provenance",
+        json={"license_review_status": "verified", "source_notes": "Verified open educational license."},
+    )
+    assert patch_resp.status_code == 200
+    updated = patch_resp.json()
+    assert updated["license_review_status"] == "verified"
+    assert updated["source_notes"] == "Verified open educational license."
+    assert updated["source_attribution"] == "The Royal Society"
+
 
 def test_oversized_upload_returns_413_and_no_partial_file(client, monkeypatch, tmp_path):
     """

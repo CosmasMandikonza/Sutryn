@@ -34,6 +34,7 @@ desktop.ini
 *.swp
 *.swo
 
-# Test artifacts
+# Test artifacts & pending-license-review local media (never redistribute publicly without verified license)
 test_sim_alpha.mp4
 appendectomy_sim_v2.mp4
+test_data/royal_society_microrobot_sim_16s.mp4
