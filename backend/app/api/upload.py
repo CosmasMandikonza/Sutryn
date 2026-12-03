@@ -91,6 +91,7 @@ def _asset_to_read(asset: VideoAsset, session: Session | None = None) -> VideoAs
         source_url=asset.source_url,
         source_notes=asset.source_notes,
         license_review_status=asset.license_review_status,
+        source_sha256=asset.source_sha256,
         stream_url=f"/media/{asset.relative_path}",
         created_at=asset.created_at,
         updated_at=asset.updated_at,
@@ -217,6 +218,9 @@ async def upload_asset(
         error_message = str(e)
 
     # 5. Persist metadata (including explicit source provenance if supplied)
+    from app.services.temporal import compute_source_sha256
+
+    source_sha256 = compute_source_sha256(abs_path)
     asset = VideoAsset(
         case_id=case_id,
         original_filename=original_filename,
@@ -227,6 +231,7 @@ async def upload_asset(
         duration_seconds=duration_seconds,
         status=asset_status,
         error_message=error_message,
+        source_sha256=source_sha256,
         source_attribution=source_attribution.strip() if source_attribution else None,
         source_license=source_license.strip() if source_license else None,
         source_url=source_url.strip() if source_url else None,

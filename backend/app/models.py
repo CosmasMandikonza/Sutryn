@@ -51,6 +51,8 @@ class VideoAsset(SQLModel, table=True):
     source_notes: Optional[str] = Field(default=None)
     # verified | pending_review | synthetic_internal | unknown
     license_review_status: Optional[str] = Field(default=None)
+    # Streamed SHA-256 of the stored source recording (computed at upload; lazily backfilled)
+    source_sha256: Optional[str] = Field(default=None, index=True)
 
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
@@ -60,8 +62,10 @@ class ProcessingJob(SQLModel, table=True):
     """
     A durable multimodal preprocessing & inference job scoped to one case and one source asset.
 
-    Tracks deterministic FFmpeg extraction separately from AI provider inference so
-    preprocessing success is never misrepresented as AI surgical understanding.
+    Two modes (contract §3):
+      - "frames": legacy deterministic FFmpeg frame pipeline (offline/infrastructure mode).
+      - "temporal": bounded temporal window pipeline with validated structured
+        observations, coverage accounting, and partial/failed honesty.
     """
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
@@ -74,10 +78,28 @@ class ProcessingJob(SQLModel, table=True):
     # 0–100 derived from actual processing stages, never fabricated
     progress_percent: int = Field(default=0)
 
-    # Cost-bounded deterministic sampling policy
+    # Pipeline mode: frames (legacy) | temporal (Issue #8)
+    mode: str = Field(default="frames", index=True)
+
+    # Cost-bounded deterministic sampling policy (frames mode)
     sampling_fps: float = Field(default=0.5)
     max_frames: int = Field(default=60)
     frames_extracted: int = Field(default=0)
+
+    # Temporal window policy (temporal mode; contract §3 engineering defaults)
+    window_ms: int = Field(default=8000)
+    overlap_ms: int = Field(default=2000)
+    window_sample_fps: float = Field(default=2.0)
+    profile_id: str = Field(default="generic_simulation")
+    profile_version: str = Field(default="1.0.0")
+    windows_total: int = Field(default=0)
+    windows_completed: int = Field(default=0)
+    windows_failed: int = Field(default=0)
+    coverage_status: str = Field(default="pending")  # pending | complete | partial
+    source_sha256: Optional[str] = Field(default=None)
+    prompt_version: Optional[str] = Field(default=None)
+    processing_version: Optional[str] = Field(default=None)
+    coverage_note: Optional[str] = Field(default=None)
 
     # Audio detection & extraction (never fabricates transcripts)
     has_audio: Optional[bool] = Field(default=None)
@@ -89,7 +111,7 @@ class ProcessingJob(SQLModel, table=True):
 
     # External AI provider inference state (truthfully separate from FFmpeg preprocessing)
     ai_provider: Optional[str] = Field(default="gemini")
-    # not_configured | unavailable | completed | failed | skipped
+    # not_configured | unavailable | completed | partial | failed | skipped
     ai_inference_status: str = Field(default="not_configured")
     ai_inference_message: Optional[str] = Field(default=None)
 
@@ -100,6 +122,106 @@ class ProcessingJob(SQLModel, table=True):
     started_at: Optional[datetime] = Field(default=None)
     completed_at: Optional[datetime] = Field(default=None)
     updated_at: datetime = Field(default_factory=_now)
+
+
+class TemporalWindowRecord(SQLModel, table=True):
+    """Persisted per-window processing record (status, coverage, provenance)."""
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    asset_id: UUID = Field(foreign_key="videoasset.id", index=True)
+    job_id: UUID = Field(foreign_key="processingjob.id", index=True)
+
+    ordinal: int
+    start_ms: int
+    end_ms: int
+    # pending | running | completed | failed
+    status: str = Field(default="pending", index=True)
+    clip_relative_path: Optional[str] = Field(default=None)
+    provider: Optional[str] = Field(default=None)
+    model: Optional[str] = Field(default=None)
+    prompt_version: Optional[str] = Field(default=None)
+    processing_version: Optional[str] = Field(default=None)
+    validation_notes: Optional[str] = Field(default=None)
+    error_message: Optional[str] = Field(default=None)
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+
+
+class TemporalObservation(SQLModel, table=True):
+    """
+    A validated, source-time-anchored observation derived from ONE temporal window.
+
+    Absolute start/end were computed SERVER-SIDE and validated against
+    0 <= start < end <= asset duration. Invalid provider rows are never persisted.
+    """
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    asset_id: UUID = Field(foreign_key="videoasset.id", index=True)
+    job_id: UUID = Field(foreign_key="processingjob.id", index=True)
+    window_id: UUID = Field(foreign_key="temporalwindowrecord.id", index=True)
+
+    ordinal: int = 0
+    start_ms: int = Field(index=True)
+    end_ms: int
+    description: str
+    visible_instruments_json: Optional[str] = Field(default=None)
+    visible_actions_json: Optional[str] = Field(default=None)
+    # visible | partial | obscured | unknown
+    visibility: str = Field(default="unknown")
+    uncertainty_note: Optional[str] = Field(default=None)
+    # coarse profile activity or None
+    activity_candidate: Optional[str] = Field(default=None, index=True)
+
+    provider: str
+    model: Optional[str] = Field(default=None)
+    source_sha256: Optional[str] = Field(default=None)
+    prompt_version: str
+    processing_version: str
+    created_at: datetime = Field(default_factory=_now)
+
+
+class ContextStateSnapshot(SQLModel, table=True):
+    """
+    Deterministic reducer output: a coarse activity state interval derived from
+    validated temporal observations (with supporting evidence IDs and reason).
+    """
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    asset_id: UUID = Field(foreign_key="videoasset.id", index=True)
+    job_id: UUID = Field(foreign_key="processingjob.id", index=True)
+
+    # coarse activity | uncertain | unknown
+    activity: str = Field(index=True)
+    start_ms: int = Field(index=True)
+    end_ms: int
+    supporting_observation_ids: str  # JSON list of TemporalObservation ids
+    supporting_count: int
+    reason: str
+    profile_id: str
+    profile_version: str
+    reducer_version: str
+    created_at: datetime = Field(default_factory=_now)
+
+
+class ContextCorrection(SQLModel, table=True):
+    """
+    Append-only reviewer correction event. Rows are NEVER updated or deleted;
+    staleness is enforced via expected_revision (monotonic per asset).
+    """
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    asset_id: UUID = Field(foreign_key="videoasset.id", index=True)
+    revision: int = Field(index=True)  # 1-based monotonic per asset
+    start_ms: int
+    end_ms: int
+    corrected_activity: str
+    reason: str
+    actor: str = "local_reviewer"
+    created_at: datetime = Field(default_factory=_now)
 
 
 class MediaObservation(SQLModel, table=True):

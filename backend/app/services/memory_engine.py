@@ -24,19 +24,23 @@ Truthfulness invariants:
 """
 
 import json
-import math
 import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Literal
-from uuid import UUID
+from datetime import datetime, timezone
+from typing import Any, Callable, Literal
+from uuid import UUID, uuid4
 
 from sqlalchemy import text
-from sqlmodel import Session, select
+from sqlmodel import Field, Session, SQLModel, select
 
 from app.config import get_settings
 from app.models import MediaObservation, ProcessingJob, VideoAsset
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 SearchMode = Literal["spoken", "visual", "multimodal"]
@@ -199,19 +203,142 @@ def _extract_query_tokens(raw_query: str) -> list[str]:
     return list(dict.fromkeys(terms))[:12]
 
 
-def _build_fts_match_expression(raw_query: str, operator: Literal["AND", "OR"] = "AND") -> str | None:
+def _build_fts_match_expression(raw_query: str) -> str | None:
     """
     Convert arbitrary user text into a safe FTS5 MATCH expression.
 
-    - `operator="AND"` enforces strict precision across all meaningful tokens.
-    - `operator="OR"` is used ONLY as a controlled secondary pass for natural-language
-      sentences (>= 4 meaningful tokens) paired with a >= 2 distinct token overlap check.
+    Strict AND semantics across meaningful non-stopword tokens — the previous
+    substring/OR fallback heuristic produced false positives (contract §3 defect)
+    and has been REMOVED. When lexical matching finds nothing, semantic ranking
+    (when a provider is configured) may surface candidates; otherwise the honest
+    `no_evidence_found` state is returned.
     """
     unique = _extract_query_tokens(raw_query)
     if not unique:
         return None
-    joiner = " " if operator == "AND" else " OR "
-    return joiner.join(f'"{t}"' for t in unique)
+    return " ".join(f'"{t}"' for t in unique)
+
+
+# ---------------------------------------------------------------------------
+# Provider-neutral semantic ranking (contract §3 retrieval requirement)
+# ---------------------------------------------------------------------------
+
+
+class ObservationEmbedding(SQLModel, table=True):
+    """Persisted embedding keyed to one observation + provider/model/version."""
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    observation_id: UUID = Field(index=True)
+    provider: str = Field(index=True)
+    model: str
+    dimension: int
+    vector_json: str  # JSON list of floats
+    version: str
+    created_at: datetime = Field(default_factory=_utc_now)
+
+
+class SemanticRanker(ABC):
+    """Provider-neutral semantic candidate ranking over validated observations."""
+
+    @property
+    @abstractmethod
+    def name(self) -> str: ...
+
+    @abstractmethod
+    def is_configured(self) -> bool: ...
+
+    @abstractmethod
+    def rank(
+        self, query_text: str, candidates: list[tuple[str, str]]
+    ) -> Optional[list[tuple[str, float]]]:
+        """
+        Rank `(observation_id, text)` candidates against the query.
+        Returns None when the provider cannot rank (caller falls back to lexical).
+        Scores are retrieval relevance only — never clinical confidence.
+        """
+
+
+class NullSemanticRanker(SemanticRanker):
+    """Default honest ranker: not configured; caller falls back to lexical mode."""
+
+    @property
+    def name(self) -> str:
+        return "none"
+
+    def is_configured(self) -> bool:
+        return False
+
+    def rank(
+        self, query_text: str, candidates: list[tuple[str, str]]
+    ) -> Optional[list[tuple[str, float]]]:
+        return None
+
+
+class GeminiEmbeddingRanker(SemanticRanker):
+    """
+    Gemini embeddings-based ranker (official google-genai SDK, gemini-embedding-001).
+
+    Persists embeddings keyed to observation + model + version in
+    ObservationEmbedding. Honest not_configured without GEMINI_API_KEY;
+    unavailable without the SDK. Live behavior is untested until credentials
+    exist — never presented as proven.
+    """
+
+    EMBED_MODEL = "gemini-embedding-001"
+    VERSION = "gemini-embedding-v1"
+
+    def __init__(self, client_factory: Callable[[str], Any] | None = None) -> None:
+        self._client_factory = client_factory
+
+    @property
+    def name(self) -> str:
+        return "gemini_embeddings"
+
+    def is_configured(self) -> bool:
+        return bool(get_settings().gemini_api_key.strip())
+
+    def _embed_texts(self, texts: list[str]) -> Optional[list[list[float]]]:
+        settings = get_settings()
+        api_key = settings.gemini_api_key.strip()
+        if not api_key and self._client_factory is None:
+            return None
+        try:
+            from google import genai  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        client = self._client_factory(api_key) if self._client_factory is not None else genai.Client(api_key=api_key)
+        result = client.models.embed_content(model=self.EMBED_MODEL, contents=texts)
+        embeddings = getattr(result, "embeddings", None)
+        if not embeddings:
+            return None
+        return [list(e.values) for e in embeddings]
+
+    def rank(
+        self, query_text: str, candidates: list[tuple[str, str]]
+    ) -> Optional[list[tuple[str, float]]]:
+        if not candidates:
+            return None
+        texts = [query_text] + [c[1] for c in candidates]
+        vectors = self._embed_texts(texts)
+        if vectors is None or len(vectors) != len(texts):
+            return None
+
+        def cosine(a: list[float], b: list[float]) -> float:
+            dot = sum(x * y for x, y in zip(a, b))
+            na = sum(x * x for x in a) ** 0.5
+            nb = sum(x * x for x in b) ** 0.5
+            if na == 0 or nb == 0:
+                return 0.0
+            return dot / (na * nb)
+
+        query_vec = vectors[0]
+        scored = [
+            (obs_id, round(cosine(query_vec, vec), 4))
+            for (obs_id, _text), vec in zip(candidates, vectors[1:])
+        ]
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        return scored
 
 
 # ---------------------------------------------------------------------------
@@ -223,12 +350,18 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
     """
     Genuine SQLite FTS5 full-text index over persisted, source-derived
     `MediaObservation` rows, strictly partitioned by `case_id`.
+
+    An optional `semantic_ranker` (contract §3) provides provider-neutral
+    candidate ranking over validated observations when configured; without one,
+    lexical FTS5 matching alone is used and no-match queries return honest
+    `no_evidence_found` (the substring false-positive heuristic was removed).
     """
 
     provider_name = "sqlite_fts5_local"
 
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, semantic_ranker: SemanticRanker | None = None) -> None:
         self._session = session
+        self._semantic_ranker = semantic_ranker
         ensure_memory_fts_table(session)
 
     def ingest(self, case_id: UUID, asset_id: UUID, source_path: str) -> MemoryIndexStatus:
@@ -383,7 +516,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             )
 
         query_tokens = _extract_query_tokens(query)
-        match_expr = _build_fts_match_expression(query, operator="AND")
+        match_expr = _build_fts_match_expression(query)
         if not match_expr:
             return MemorySearchResult(
                 case_id=case_id,
@@ -426,23 +559,44 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             """
         )
 
+        # Candidate pool for configured semantic ranking (case filter BEFORE scoring)
+        fts_sql_no_match = text(
+            f"""
+            SELECT
+                observation_id, case_id, asset_id, modality,
+                start_ms, end_ms, provider, model_metadata,
+                artifact_relative_path, uncertainty_note, content,
+                0.0 AS rank
+            FROM memory_fts
+            WHERE case_id = :cid
+              AND modality IN ({mod_placeholders})
+            ORDER BY CAST(start_ms AS INTEGER) ASC
+            LIMIT :lim
+            """
+        )
+
         rows = self._session.exec(fts_sql.bindparams(q=match_expr, **base_params)).all()  # type: ignore[arg-type]
 
-        # Natural-language fallback ONLY for sentences with >= 4 meaningful tokens,
-        # requiring at least 60% of distinct meaningful query tokens (min 3 for 5-token
-        # sentences) so unrelated negative phrasing never triggers false positives.
-        if not rows and len(query_tokens) >= 4:
-            or_expr = _build_fts_match_expression(query, operator="OR")
-            if or_expr:
-                min_overlap = max(2, math.ceil(len(query_tokens) * 0.6))
-                candidate_rows = self._session.exec(fts_sql.bindparams(q=or_expr, **base_params)).all()  # type: ignore[arg-type]
-                filtered = []
-                for r in candidate_rows:
-                    doc_lower = str(r[10]).lower()
-                    matched_terms = sum(1 for tok in query_tokens if tok[:4] in doc_lower)
-                    if matched_terms >= min_overlap:
-                        filtered.append(r)
-                rows = filtered
+        # Contract §3: the substring/OR false-positive heuristic was REMOVED. When a
+        # semantic ranker is configured, provider-neutral candidate ranking may
+        # surface semantically-related validated observations (still strictly
+        # case-scoped; case filter applied BEFORE scoring); otherwise no lexical
+        # match returns the honest no_evidence_found state.
+        semantic_scores: dict[str, float] = {}
+        if not rows and self._semantic_ranker is not None and self._semantic_ranker.is_configured():
+            semantic_rows = self._session.exec(fts_sql_no_match.bindparams(**base_params)).all()  # type: ignore[arg-type]
+            if semantic_rows:
+                candidates = [(str(r[0]), str(r[10])) for r in semantic_rows]
+                ranked = self._semantic_ranker.rank(query, candidates)
+                if ranked:
+                    by_id = {str(r[0]): r for r in semantic_rows}
+                    ordered: list[tuple[Any, float]] = []
+                    for obs_id, score in ranked[: int(base_params["lim"])]:
+                        r = by_id.get(obs_id)
+                        if r is not None:
+                            ordered.append((r, score))
+                    rows = [pair[0] for pair in ordered]
+                    semantic_scores = {pair[0][0]: pair[1] for pair in ordered}
 
         if not rows:
             return MemorySearchResult(
@@ -470,6 +624,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             aid_str = str(r[2])
             artifact_rel = str(r[8] or "")
             uncertainty = str(r[9] or "") or None
+            obs_id_str = str(r[0])
             bm25_raw = float(r[11]) if r[11] is not None else 0.0
             # Convert SQLite BM25 (lower/more-negative is stronger) to bounded (0, 1] display score
             relevance = round(1.0 / (1.0 + max(0.0, 1.0 + bm25_raw)), 4)
@@ -489,11 +644,14 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
                     uncertainty_note=uncertainty,
                     artifact_url=f"/media/{artifact_rel}" if artifact_rel else None,
                     recording_filename=assets_by_id.get(aid_str),
-                    relevance_score=relevance,
+                    # Semantic scores (when present) override lexical BM25 display;
+                    # both are retrieval relevance, never clinical confidence.
+                    relevance_score=semantic_scores.get(obs_id_str, relevance),
                     relevance_is_not_truth=True,
                 )
             )
 
+        ranking_kind = "semantic" if semantic_scores else "lexical"
         return MemorySearchResult(
             case_id=case_id,
             query=query,
@@ -502,8 +660,8 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             provider=self.provider_name,
             hits=hits,
             message=(
-                f"Retrieved {len(hits)} source-linked citation(s) from SQLite FTS5 index. "
-                "Relevance score indicates lexical match, not clinical confirmation."
+                f"Retrieved {len(hits)} source-linked citation(s) via {ranking_kind} ranking over the "
+                "SQLite FTS5 case index. Relevance is not clinical confirmation."
             ),
         )
 

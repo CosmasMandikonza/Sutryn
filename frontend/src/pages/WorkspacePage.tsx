@@ -88,6 +88,10 @@ export function WorkspacePage() {
   const hasPlaybackError = playback.status === "error" && playback.error !== null;
   const aiOnline = ws.latestJob?.ai_inference_status === "completed";
   const indexedCount = ws.memoryStatus?.indexed_document_count ?? 0;
+  // Contract §3 defect fix: AI citations must reflect ONLY model-generated
+  // observations, never the total indexed event count (which includes
+  // deterministic FFmpeg scene/audio events).
+  const aiCitationCount = ws.memoryStatus?.ai_observations_count ?? 0;
 
   const hasActiveSearch = ws.searchResult !== null;
   const filmstripExpanded = filmstripManualOpen !== null ? filmstripManualOpen : !hasActiveSearch;
@@ -99,9 +103,9 @@ export function WorkspacePage() {
       ? "Media validation failed"
       : hasPlaybackError
         ? "Playback error · Details"
-        : aiOnline
-          ? `Media verified · ${indexedCount} AI citations`
-          : `Media verified · AI offline`;
+      : aiOnline
+        ? `Media verified · ${aiCitationCount} AI citations`
+        : `Media verified · AI offline`;
 
   // Explicit DB-persisted source provenance (never inferred from filename)
   const hasExplicitProvenance = !!(
