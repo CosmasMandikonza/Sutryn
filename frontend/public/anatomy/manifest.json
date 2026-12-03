@@ -1,0 +1,65 @@
+{
+  "manifest_version": "1.0.0",
+  "profile_id": "respiratory_reference",
+  "profile_label": "Respiratory Reference Anatomy (Thoracic Training Context)",
+  "source": {
+    "name": "BodyParts3D / Anatomography",
+    "provider": "Database Center for Life Science (DBCLS), Japan",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "source_url": "https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html",
+    "attribution_required": true,
+    "official_attribution": "This product uses BodyParts3D/Anatomography (DBCLS). The data is licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Terms of use: https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html",
+    "license_review_note": "BodyParts3D archive notice https://dbarchive.biosciencedbc.jp/update_histories/180 confirms current CC BY 4.0 licensing. OBJ source meshes were converted to GLB for web rendering; geometry was NOT clinically modified. This is generic REFERENCE anatomy — Never patient-registered and never auto-associated with case recordings.",
+    "conversion": "BodyParts3D OBJ exports converted to glTF 2.0 binary (.glb) via Blender/trimesh with original FMAIDs preserved as mesh names and node user data."
+  },
+  "profiles": {
+    "peg_transfer": null,
+    "suture_and_knot": null,
+    "generic_simulation": {
+      "note": "Peg-transfer phantoms have no patient anatomy; no automatic anatomical association is displayed. Structures below are opt-in reference only."
+    }
+  },
+  "assets": [
+    {
+      "structure_id": "FMA7195",
+      "display_label": "Trachea",
+      "glb_url": "/anatomy/trachea.glb",
+      "educational_description": "Cartilaginous airway conducting air from the larynx to the bronchi. Shown as an educational reference model only.",
+      "source_fma_id": "FMA7195",
+      "source_files": ["trachea.obj"],
+      "sha256": null,
+      "mesh_count": 1
+    },
+    {
+      "structure_id": "FMA7305",
+      "display_label": "Left lung",
+      "glb_url": "/anatomy/left_lung.glb",
+      "educational_description": "Left lung reference surface. Educational context for thoracic-side training sessions.",
+      "source_fma_id": "FMA7305",
+      "source_files": ["left_lung.obj"],
+      "sha256": null,
+      "mesh_count": 1
+    },
+    {
+      "structure_id": "FMA7304",
+      "display_label": "Right lung",
+      "glb_url": "/anatomy/right_lung.glb",
+      "educational_description": "Right lung reference surface. Educational context for thoracic-side training sessions.",
+      "source_fma_id": "FMA7304",
+      "source_files": ["right_lung.obj"],
+      "sha256": null,
+      "mesh_count": 1
+    },
+    {
+      "structure_id": "FMA3235",
+      "display_label": "Bronchial tree",
+      "glb_url": "/anatomy/bronchial_tree.glb",
+      "educational_description": "Bronchial branching structures reference.",
+      "source_fma_id": "FMA3235",
+      "source_files": ["bronchial_tree.obj"],
+      "sha256": null,
+      "mesh_count": 1
+    }
+  ]
+}

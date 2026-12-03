@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -11,19 +11,26 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Upload,
   X,
 } from "lucide-react";
 import { HaloSegmented } from "../components/ui/halo-segmented";
+import { AnatomyStage } from "../components/workspace/AnatomyStage";
 import {
   PrecisionVideoStage,
   type PlaybackTelemetry,
 } from "../components/workspace/PrecisionVideoStage";
 import { useWorkspaceData } from "../components/workspace/useWorkspaceData";
 import { UploadZone } from "../components/video/UploadZone";
-import type { MediaObservation, MemoryCitation, MemorySearchMode } from "../lib/types";
+import type {
+  AnatomyAssetManifest,
+  MediaObservation,
+  MemoryCitation,
+  MemorySearchMode,
+} from "../lib/types";
 
-type InspectorTab = "evidence" | "frames" | "media";
+type InspectorTab = "evidence" | "frames" | "media" | "anatomy";
 
 interface SelectedMoment {
   key: string;
@@ -74,6 +81,8 @@ export function WorkspacePage() {
   const [activeTab, setActiveTab] = useState<InspectorTab>("evidence");
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [uploadDrawerOpen, setUploadDrawerOpen] = useState(false);
+  const [anatomyManifest, setAnatomyManifest] = useState<AnatomyAssetManifest | null>(null);
+  const [anatomyError, setAnatomyError] = useState<string | null>(null);
   const [playheadMs, setPlayheadMs] = useState(0);
   const [selectedMoment, setSelectedMoment] = useState<SelectedMoment | null>(null);
   const [playback, setPlayback] = useState<PlaybackTelemetry>({ status: "loading", error: null });
@@ -83,6 +92,22 @@ export function WorkspacePage() {
   const handlePlaybackChange = useCallback((next: PlaybackTelemetry) => {
     setPlayback(next);
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== "anatomy" || anatomyManifest || anatomyError) return;
+    let cancelled = false;
+    fetch("/anatomy/manifest.json")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((m: AnatomyAssetManifest) => {
+        if (!cancelled) setAnatomyManifest(m);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setAnatomyError(err.message || "Failed to load anatomy manifest");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, anatomyManifest, anatomyError]);
 
   const mediaOk = ws.activeAsset?.media_status === "validated";
   const hasPlaybackError = playback.status === "error" && playback.error !== null;
@@ -626,6 +651,15 @@ export function WorkspacePage() {
                     <span className="inline-flex items-center gap-1.5">
                       <Film size={13} />
                       <span>Media ({ws.assets.length})</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "anatomy",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <ShieldCheck size={13} />
+                      <span className="hidden xl:inline">Anatomy</span>
                     </span>
                   ),
                 },
@@ -1235,6 +1269,34 @@ export function WorkspacePage() {
                     <Upload size={14} style={{ color: "var(--rad-accent-text)" }} />
                     <span>Upload another simulation recording (MP4 / WebM)</span>
                   </button>
+                )}
+              </div>
+            )}
+
+            {/* TAB 4: REFERENCE ANATOMY (Issue #9, Workstream B) */}
+            {activeTab === "anatomy" && (
+              <div className="flex flex-col gap-3 min-w-0">
+                {anatomyError && (
+                  <div
+                    className="text-sm px-3.5 py-2.5 rounded-xl"
+                    style={{
+                      color: "#FCA5A5",
+                      background: "rgba(239, 68, 68, 0.10)",
+                      border: "1px solid rgba(239, 68, 68, 0.25)",
+                    }}
+                    role="alert"
+                  >
+                    Anatomy manifest unavailable: {anatomyError}
+                  </div>
+                )}
+                {anatomyManifest ? (
+                  <AnatomyStage manifest={anatomyManifest} />
+                ) : (
+                  !anatomyError && (
+                    <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
+                      Loading anatomy manifest…
+                    </p>
+                  )
                 )}
               </div>
             )}

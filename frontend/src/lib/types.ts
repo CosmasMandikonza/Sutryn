@@ -153,6 +153,48 @@ export interface MemoryIndexStatus {
   message: string;
 }
 
+// ---------------------------------------------------------------------------
+// Anatomy Reference (Issue #9, Workstream B)
+// ---------------------------------------------------------------------------
+
+export interface AnatomyStructureAsset {
+  /** Official BodyParts3D FMAID — also used as the mesh name in the GLB. */
+  structure_id: string;
+  display_label: string;
+  glb_url: string;
+  educational_description?: string;
+  source_fma_id: string;
+  source_files: string[];
+  /** SHA-256 of the converted GLB (null until the converted asset is committed). */
+  sha256: string | null;
+  mesh_count: number;
+}
+
+export interface AnatomyAssetManifest {
+  manifest_version: string;
+  profile_id: string;
+  profile_label: string;
+  source: {
+    name: string;
+    provider: string;
+    license: string;
+    license_url: string;
+    source_url: string;
+    attribution_required: boolean;
+    official_attribution: string;
+    license_review_note: string;
+    conversion: string;
+  };
+  /** Which procedure profiles this reference set may be shown with (null = never auto-shown). */
+  profiles: Record<string, { note: string } | null>;
+  assets: AnatomyStructureAsset[];
+}
+
+export interface AnatomyAssetManifestValidation {
+  valid: boolean;
+  errors: string[];
+}
+
 export interface UploadResponse {
   asset: VideoAsset;
   stream_url: string;
