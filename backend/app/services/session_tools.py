@@ -121,8 +121,9 @@ class ToolRegistry:
         mode = str(req.params.get("mode", "multimodal"))
         if not query:
             return ToolResult(tool_name=req.tool_name, status="failed", message="Empty query.")
-        engine = LocalSQLiteFTSMemoryEngine(session)
-        result = engine.search(self.case_id, query, mode=mode, limit=5)  # type: ignore[arg-type]
+        from app.services.memory_engine import get_memory_engine
+        engine = get_memory_engine(session)
+        result = engine.search(self.case_id, query, mode=mode, limit=5)
         if result.status != "ok" or not result.hits:
             return ToolResult(
                 tool_name=req.tool_name,
@@ -143,6 +144,8 @@ class ToolRegistry:
                         "end_ms": h.end_ms,
                         "excerpt": h.excerpt_text[:200],
                         "model_generated": h.model_generated,
+                        "provider": h.provider,
+                        "uncertainty_note": h.uncertainty_note,
                     }
                     for h in result.hits[:5]
                 ],

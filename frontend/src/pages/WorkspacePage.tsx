@@ -12,11 +12,14 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Clock,
+  CheckCircle2,
   Upload,
   X,
 } from "lucide-react";
 import { HaloSegmented } from "../components/ui/halo-segmented";
 import { AnatomyStage } from "../components/workspace/AnatomyStage";
+import { ReviewCheckpoints } from "../components/workspace/ReviewCheckpoints";
 import {
   PrecisionVideoStage,
   type PlaybackTelemetry,
@@ -30,7 +33,7 @@ import type {
   MemorySearchMode,
 } from "../lib/types";
 
-type InspectorTab = "evidence" | "frames" | "media" | "anatomy";
+type InspectorTab = "context" | "evidence" | "anatomy" | "review" | "frames" | "media";
 
 interface SelectedMoment {
   key: string;
@@ -665,29 +668,20 @@ export function WorkspacePage() {
               ariaLabel="Inspector view"
               items={[
                 {
+                  value: "context",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Clock size={13} />
+                      <span className="hidden sm:inline">Context</span>
+                    </span>
+                  ),
+                },
+                {
                   value: "evidence",
                   label: (
                     <span className="inline-flex items-center gap-1.5">
                       <Search size={13} />
-                      <span>Evidence</span>
-                    </span>
-                  ),
-                },
-                {
-                  value: "frames",
-                  label: (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Layers size={13} />
-                      <span>Frames</span>
-                    </span>
-                  ),
-                },
-                {
-                  value: "media",
-                  label: (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Film size={13} />
-                      <span>Media ({ws.assets.length})</span>
+                      <span className="hidden sm:inline">Evidence</span>
                     </span>
                   ),
                 },
@@ -700,12 +694,86 @@ export function WorkspacePage() {
                     </span>
                   ),
                 },
+                {
+                  value: "review",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 size={13} />
+                      <span className="hidden xl:inline">Review</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "frames",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Layers size={13} />
+                      <span className="hidden sm:inline">Frames</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "media",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Film size={13} />
+                      <span className="hidden sm:inline">Media</span>
+                    </span>
+                  ),
+                },
               ]}
             />
           </div>
 
           {/* Inspector Scroll Body */}
           <div className="flex-1 md:overflow-y-auto px-4 py-4 flex flex-col gap-4 min-h-0">
+            {/* TAB 0: PROCEDURAL CONTEXT (Issue #8) */}
+            {activeTab === "context" && ws.activeAsset && (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                    Procedural context at playhead
+                  </span>
+                  <span
+                    className="text-xs font-medium px-2 py-0.5 rounded-full"
+                    style={{ background: "var(--rad-accent-soft)", color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
+                  >
+                    {ws.latestJob?.profile_id ?? "no profile"}
+                  </span>
+                </div>
+
+                {ws.latestJob?.mode === "temporal" ? (
+                  <div className="rounded-xl p-4 flex flex-col gap-3" style={{ background: "var(--rad-surface-elevated)", border: "1px solid var(--rad-border-strong)" }}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold" style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}>
+                        {formatShortTime(playheadMs)} →
+                      </span>
+                      <span className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                        coverage: {ws.latestJob.coverage_status}
+                      </span>
+                    </div>
+                    <p className="text-sm leading-relaxed m-0" style={{ color: "var(--rad-ink)" }}>
+                      {ws.latestJob.ai_inference_message ?? "Temporal analysis data available."}
+                    </p>
+                    {ws.latestJob.ai_inference_status !== "completed" && (
+                      <p className="text-xs m-0 pt-1 border-t" style={{ borderColor: "var(--rad-border)", color: "var(--rad-ink-muted)" }}>
+                        AI inference offline — context from deterministic FFmpeg analysis only.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
+                    Run temporal analysis (Analyze timeline) to generate procedural context.
+                  </p>
+                )}
+              </div>
+            )}
+            {activeTab === "context" && !ws.activeAsset && (
+              <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
+                Select a recording to view procedural context.
+              </p>
+            )}
+
             {/* TAB 1: EVIDENCE & CASE SEARCH */}
             {activeTab === "evidence" && (
               <>
@@ -1039,6 +1107,31 @@ export function WorkspacePage() {
                   </div>
                 )}
               </>
+            )}
+
+
+            {/* TAB: REVIEW (Issues #10/#12) */}
+            {activeTab === "review" && (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                    Educator-defined review checkpoints
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      fetch(`/api/cases/${caseId}/checkpoints/generate`, { method: "POST" })
+                        .then((r) => r.json())
+                        .then(() => ws.reloadCase());
+                    }}
+                    className="text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline"
+                    style={{ color: "var(--rad-accent-text)" }}
+                  >
+                    Generate from analysis
+                  </button>
+                </div>
+                <ReviewCheckpoints caseId={caseId!} onSeekMs={ws.seekToMs} />
+              </div>
             )}
 
             {/* TAB 2: SOURCE-TIMED FRAMES */}

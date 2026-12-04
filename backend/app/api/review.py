@@ -215,6 +215,7 @@ def generate_checkpoints(case_id: UUID, session: Session = Depends(get_session))
                 existing = session.exec(
                     select(CheckpointInstance).where(
                         CheckpointInstance.case_id == case_id,
+                        CheckpointInstance.asset_id == asset.id,
                         CheckpointInstance.definition_id == d.id,
                         CheckpointInstance.start_ms == s["start_ms"],
                         CheckpointInstance.source_sha256 == asset.source_sha256,
