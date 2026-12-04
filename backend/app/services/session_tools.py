@@ -74,13 +74,13 @@ class ToolRegistry:
         "get_session_report",
     })
 
-    def __init__(self, case_id: UUID, session_id: str):
+    def __init__(self, case_id: UUID, session_id: str, seen_request_ids: set[str] | None = None):
         self.case_id = case_id
         self.session_id = session_id
-        self._seen_request_ids: set[str] = set()
+        self._seen_request_ids = seen_request_ids if seen_request_ids is not None else set()
 
     def check_replay(self, request_id: str) -> None:
-        """Reject replayed request IDs (contract §5 security)."""
+        """Reject replayed request IDs; tracks across requests via shared set."""
         if request_id in self._seen_request_ids:
             raise HTTPException(
                 status_code=409,
@@ -157,22 +157,25 @@ class ToolRegistry:
         )
 
     def _open_citation(self, req: ToolRequest, session: Session) -> ToolResult:
-        asset_id = req.params.get("asset_id")
-        start_ms = req.params.get("start_ms")
-        if not asset_id or start_ms is None:
-            return ToolResult(tool_name=req.tool_name, status="failed", message="asset_id and start_ms required.")
-        aid = UUID(str(asset_id))
-        asset = session.get(VideoAsset, aid)
-        if not asset or asset.case_id != self.case_id:
-            return ToolResult(tool_name=req.tool_name, status="not_found", message="Asset not found in this case.")
+        # Review corr. 2: resolve STORED observation/citation ID, not arbitrary timestamp
+        observation_id = req.params.get("observation_id")
+        if not observation_id:
+            return ToolResult(tool_name=req.tool_name, status="failed", message="observation_id required.")
+        obs = session.get(TemporalObservation, UUID(str(observation_id)))
+        if not obs or obs.case_id != self.case_id:
+            return ToolResult(tool_name=req.tool_name, status="not_found", message="Observation not found in this case.")
+        asset = session.get(VideoAsset, obs.asset_id)
+        if not asset:
+            return ToolResult(tool_name=req.tool_name, status="not_found", message="Recording not found.")
         return ToolResult(
             tool_name=req.tool_name,
             status="ok",
-            message=f"Opening {asset.original_filename} at {start_ms}ms.",
+            message=f"Opening {asset.original_filename} at {obs.start_ms}ms.",
+            data={"description": obs.description, "visibility": obs.visibility},
             client_action={
                 "action": "seek_and_select",
-                "asset_id": str(aid),
-                "start_ms": int(start_ms),
+                "asset_id": str(obs.asset_id),
+                "start_ms": obs.start_ms,
             },
         )
 

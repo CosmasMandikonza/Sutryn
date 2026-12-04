@@ -26,6 +26,8 @@ from app.models_review import (
     ReviewDecision,
     SourceCapture,
 )
+from app.services.procedure_profiles import get_profile
+from app.services.context_pipeline import derive_context_states
 from app.services.storage import get_absolute_path, _media_root
 
 router = APIRouter(prefix="/cases/{case_id}", tags=["review"])
@@ -45,23 +47,57 @@ def _require_case(case_id: UUID, session: Session) -> None:
 # ---------------------------------------------------------------------------
 
 
+class BriefingUpdate(BaseModel):
+    simulation_objectives: Optional[str] = Field(default=None, max_length=2000)
+    equipment_notes: Optional[str] = Field(default=None, max_length=2000)
+
+
 @router.get("/briefing")
 def get_briefing(case_id: UUID, session: Session = Depends(get_session)):
-    """Structured briefing from actual entered case info — no fabricated vitals."""
+    """Structured briefing from actual entered case info — editable, persisted."""
     from app.models import Case
 
     case = session.get(Case, case_id)
     if not case:
         raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})
+    briefing_meta = {}
+    if case.description:
+        try:
+            briefing_meta = json.loads(case.description)
+        except (json.JSONDecodeError, KeyError):
+            pass
     return {
         "case_id": str(case.id),
         "title": case.title or "Not provided",
         "procedure_type": case.procedure_type or "Not provided",
         "description": case.description or "Not provided",
-        "simulation_objectives": "Not provided",
-        "equipment_notes": "Not provided",
+        "simulation_objectives": briefing_meta.get("simulation_objectives", "Not provided"),
+        "equipment_notes": briefing_meta.get("equipment_notes", "Not provided"),
         "status": "simulation_only",
     }
+
+
+@router.put("/briefing")
+def update_briefing(case_id: UUID, payload: BriefingUpdate, session: Session = Depends(get_session)):
+    """Persist editable briefing fields (objectives + equipment) into case description JSON."""
+    from app.models import Case
+
+    case = session.get(Case, case_id)
+    if not case:
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})
+    try:
+        existing = json.loads(case.description) if case.description else {}
+    except (json.JSONDecodeError, TypeError):
+        existing = {}
+    if payload.simulation_objectives is not None:
+        existing["simulation_objectives"] = payload.simulation_objectives
+    if payload.equipment_notes is not None:
+        existing["equipment_notes"] = payload.equipment_notes
+    case.description = json.dumps(existing)
+    case.updated_at = _now()
+    session.add(case)
+    session.commit()
+    return get_briefing(case_id, session)
 
 
 # ---------------------------------------------------------------------------
@@ -135,46 +171,71 @@ def generate_checkpoints(case_id: UUID, session: Session = Depends(get_session))
             select(TemporalObservation).where(TemporalObservation.job_id == latest_temporal.id)
         ).all()
 
+        # Review corr. 3 fix: use the CORRECTED context reducer (with visibility
+        # filter, dedup, min-support) rather than raw activity_candidate matching.
+        profile = get_profile(latest_temporal.profile_id)
+        observations = [
+            {
+                "id": str(o.id),
+                "start_ms": o.start_ms,
+                "end_ms": o.end_ms,
+                "activity_candidate": o.activity_candidate,
+                "visibility": o.visibility,
+                "window_id": str(o.window_id),
+            }
+            for o in obs_rows
+        ]
+        states = derive_context_states(
+            observations=observations,
+            corrections=[],
+            profile_id=profile.id,
+            profile_version=profile.version,
+            min_supporting=profile.min_supporting,
+            source_sha256=asset.source_sha256,
+        )
+
         for d in definitions:
             if d.profile_id != latest_temporal.profile_id:
                 continue
-            matching = [
-                o
-                for o in obs_rows
-                if o.activity_candidate == d.trigger_activity
-                and o.visibility in ("visible", "partial")
+            # Only use DERIVED states (not uncertain, not reviewer-corrected)
+            supporting_states = [
+                s for s in states
+                if s["activity"] == d.trigger_activity
+                and s["confidence"] == "derived"
+                and s["supporting_count"] >= d.required_evidence_count
             ]
-            if len(matching) < d.required_evidence_count:
+            if not supporting_states:
                 continue
 
-            # Check if a checkpoint already exists for this definition + evidence span
-            evidence_ids = json.dumps([str(o.id) for o in matching])
-            start_ms = min(o.start_ms for o in matching)
-            end_ms = max(o.end_ms for o in matching)
+            for s in supporting_states:
+                evidence_ids = json.dumps(s["supporting_observation_ids"])
+                # Source/version-aware unique key (review corr. 3 fix)
+                unique_key = f"{d.id}:{asset.source_sha256}:{s['start_ms']}"
 
-            existing = session.exec(
-                select(CheckpointInstance).where(
-                    CheckpointInstance.case_id == case_id,
-                    CheckpointInstance.definition_id == d.id,
-                    CheckpointInstance.start_ms == start_ms,
+                existing = session.exec(
+                    select(CheckpointInstance).where(
+                        CheckpointInstance.case_id == case_id,
+                        CheckpointInstance.definition_id == d.id,
+                        CheckpointInstance.start_ms == s["start_ms"],
+                        CheckpointInstance.source_sha256 == asset.source_sha256,
+                    )
+                ).first()
+                if existing:
+                    continue  # idempotent
+
+                cp = CheckpointInstance(
+                    case_id=case_id,
+                    asset_id=asset.id,
+                    definition_id=d.id,
+                    evidence_ids=evidence_ids,
+                    start_ms=s["start_ms"],
+                    end_ms=s["end_ms"],
+                    source_sha256=asset.source_sha256,
                 )
-            ).first()
-            if existing:
-                continue  # idempotent — already generated
-
-            cp = CheckpointInstance(
-                case_id=case_id,
-                asset_id=asset.id,
-                definition_id=d.id,
-                evidence_ids=evidence_ids,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                source_sha256=asset.source_sha256,
-            )
-            session.add(cp)
-            session.commit()
-            session.refresh(cp)
-            generated.append({"id": str(cp.id), "status": cp.status, "start_ms": cp.start_ms})
+                session.add(cp)
+                session.commit()
+                session.refresh(cp)
+                generated.append({"id": str(cp.id), "status": cp.status, "start_ms": cp.start_ms})
 
     return generated
 
@@ -250,7 +311,7 @@ def create_source_capture(
     session: Session = Depends(get_session),
 ):
     """Server-generated durable source-frame capture with verified storage."""
-    from app.services.temporal import _extract_single_frame, _ffmpeg_path, compute_source_sha256
+    from app.services.media_processor import _extract_single_frame, _ffmpeg_path, compute_source_sha256
     import shutil
 
     aid = UUID(payload.asset_id)
@@ -393,5 +454,6 @@ def get_session_report_draft(case_id: UUID, session: Session = Depends(get_sessi
         "checkpoints": [
             {"id": str(cp.id), "status": cp.status, "start_ms": cp.start_ms} for cp in checkpoints
         ],
+        "source_hashes": {str(a.id): a.source_sha256 for a in assets if a.source_sha256},
         "disclaimer": "Simulation review draft — observations are model-generated or deterministic pixel events; not clinical findings.",
     }
