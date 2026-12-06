@@ -312,7 +312,8 @@ def create_source_capture(
     session: Session = Depends(get_session),
 ):
     """Server-generated durable source-frame capture with verified storage."""
-    from app.services.media_processor import _extract_single_frame, _ffmpeg_path, compute_source_sha256
+    from app.services.media_processor import _extract_single_frame, _ffmpeg_path
+    from app.services.temporal import compute_source_sha256
     import shutil
 
     aid = UUID(payload.asset_id)

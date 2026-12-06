@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
+  Camera,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -87,6 +88,17 @@ export function WorkspacePage() {
   const [anatomyManifest, setAnatomyManifest] = useState<AnatomyAssetManifest | null>(null);
   const [anatomyError, setAnatomyError] = useState<string | null>(null);
   const [playheadMs, setPlayheadMs] = useState(0);
+  const [contextState, setContextState] = useState<{
+    activity: string;
+    confidence: string;
+    reason: string;
+    interval_start_ms: number | null;
+    interval_end_ms: number | null;
+    supporting_count: number;
+  } | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const [lastCapture, setLastCapture] = useState<{ at_ms: number; image_url: string } | null>(null);
   const [selectedMoment, setSelectedMoment] = useState<SelectedMoment | null>(null);
   const [profileId, setProfileId] = useState("generic_simulation");
   const [playback, setPlayback] = useState<PlaybackTelemetry>({ status: "loading", error: null });
@@ -204,6 +216,47 @@ export function WorkspacePage() {
       </div>
     );
   }
+
+  // Fetch procedural context at playhead (bounded, stale-guarded)
+  useEffect(() => {
+    if (!caseId || !ws.activeAsset || ws.activeAsset.status === "failed") return;
+    const aid = ws.activeAsset.id;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`/api/cases/${caseId}/assets/${aid}/context?at_ms=${Math.round(playheadMs)}`, {
+        signal: controller.signal,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => { if (!cancelled && data) setContextState(data); })
+        .catch(() => {});
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
+  }, [caseId, ws.activeAsset?.id, playheadMs]);
+
+  const handleCaptureFrame = useCallback(async () => {
+    const currentAsset = ws.activeAsset;
+    if (!currentAsset || currentAsset.status !== "ready") return;
+    setCapturing(true);
+    setCaptureError(null);
+    try {
+      const res = await fetch(`/api/cases/${caseId}/captures`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ asset_id: currentAsset.id, at_ms: Math.round(playheadMs), note: `Captured at ${formatShortTime(playheadMs)} during review` }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
+    } catch (err: unknown) {
+      setCaptureError((err as Error).message ?? "Capture failed");
+    } finally {
+      setCapturing(false);
+    }
+  }, [caseId, ws.activeAsset, playheadMs]);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -509,7 +562,31 @@ export function WorkspacePage() {
                   </button>
 
                   {ws.activeAsset.status !== "failed" && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {/* Source frame capture (Issue #10) */}
+                      <button
+                        type="button"
+                        disabled={capturing}
+                        onClick={handleCaptureFrame}
+                        aria-label="Capture source frame at playhead"
+                        className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                        style={{
+                          background: "transparent",
+                          color: "var(--rad-ink-secondary)",
+                          border: "1px solid var(--rad-border)",
+                        }}
+                      >
+                        <Camera size={12} style={{ color: "var(--rad-accent-text)" }} />
+                        <span>{capturing ? "…" : "Capture"}</span>
+                      </button>
+                      {captureError && (
+                        <span className="text-xs" style={{ color: "#FCA5A5" }}>{captureError}</span>
+                      )}
+                      {lastCapture && !captureError && (
+                        <span className="text-xs" style={{ color: "var(--rad-accent-text)" }}>
+                          ✓ {formatShortTime(lastCapture.at_ms)} saved
+                        </span>
+                      )}
                       {/* Explicit procedure-profile selection (contract corr. 1) */}
                       <select
                         value={profileId}
@@ -730,40 +807,44 @@ export function WorkspacePage() {
             {/* TAB 0: PROCEDURAL CONTEXT (Issue #8) */}
             {activeTab === "context" && ws.activeAsset && (
               <div className="flex flex-col gap-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
-                    Procedural context at playhead
-                  </span>
-                  <span
-                    className="text-xs font-medium px-2 py-0.5 rounded-full"
-                    style={{ background: "var(--rad-accent-soft)", color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
-                  >
-                    {ws.latestJob?.profile_id ?? "no profile"}
-                  </span>
-                </div>
-
-                {ws.latestJob?.mode === "temporal" ? (
+                {contextState ? (
                   <div className="rounded-xl p-4 flex flex-col gap-3" style={{ background: "var(--rad-surface-elevated)", border: "1px solid var(--rad-border-strong)" }}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold" style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}>
-                        {formatShortTime(playheadMs)} →
+                        {formatShortTime(playheadMs)}
                       </span>
-                      <span className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
-                        coverage: {ws.latestJob.coverage_status}
+                      <span className="text-xs font-medium px-2.5 py-0.5 rounded-full" style={{
+                        background: contextState.confidence === "derived" ? "var(--rad-accent-soft)" : "rgba(127,161,176,0.14)",
+                        color: contextState.confidence === "derived" ? "var(--rad-accent-text)" : "var(--rad-ink-secondary)",
+                      }}>
+                        {contextState.activity}
                       </span>
                     </div>
-                    <p className="text-sm leading-relaxed m-0" style={{ color: "var(--rad-ink)" }}>
-                      {ws.latestJob.ai_inference_message ?? "Temporal analysis data available."}
+                    <p className="text-[13px] leading-relaxed m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+                      {contextState.reason}
                     </p>
-                    {ws.latestJob.ai_inference_status !== "completed" && (
-                      <p className="text-xs m-0 pt-1 border-t" style={{ borderColor: "var(--rad-border)", color: "var(--rad-ink-muted)" }}>
-                        AI inference offline — context from deterministic FFmpeg analysis only.
-                      </p>
+                    {contextState.supporting_count > 0 && (
+                      <div className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                        {contextState.supporting_count} supporting observation{contextState.supporting_count === 1 ? "" : "s"}
+                      </div>
                     )}
                   </div>
                 ) : (
-                  <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
-                    Run temporal analysis (Analyze timeline) to generate procedural context.
+                  <div className="rounded-xl px-4 py-4 text-sm" style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-ink-muted)" }}>
+                    {ws.latestJob?.mode === "temporal"
+                      ? "No validated context state at this playhead position."
+                      : "Run temporal analysis to generate procedural context."}
+                  </div>
+                )}
+                {ws.latestJob && (
+                  <div className="text-xs px-1 tabular-nums" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
+                    Coverage: {ws.latestJob.coverage_status} · {ws.latestJob.windows_completed}/{ws.latestJob.windows_total} windows
+                  </div>
+                )}
+                {ws.latestJob?.ai_inference_status === "not_configured" && (
+                  <p className="m-0 text-[13px] flex items-start gap-2" style={{ color: "var(--rad-ink-muted)" }}>
+                    <Info size={13} className="shrink-0 mt-0.5" style={{ color: "var(--rad-accent)" }} />
+                    AI visual inference is offline. Context shows deterministic visual shifts only.
                   </p>
                 )}
               </div>

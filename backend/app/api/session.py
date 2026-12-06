@@ -62,7 +62,14 @@ def dispatch_tool(
     must confirm before the action is persisted.
     """
     _require_case(case_id, session)
-    registry = ToolRegistry(case_id=case_id, session_id=payload.session_id)
+    # Module-level replay ledger persists across requests (not per-call)
+    if not hasattr(dispatch_tool, "_seen_request_ids"):
+        dispatch_tool._seen_request_ids = set()
+    registry = ToolRegistry(
+        case_id=case_id,
+        session_id=payload.session_id,
+        seen_request_ids=dispatch_tool._seen_request_ids,
+    )
 
     req = ToolRequest(
         tool_name=payload.tool_name,
