@@ -155,6 +155,47 @@ export function WorkspacePage() {
     ws.activeAsset?.source_notes
   );
 
+  // Fetch procedural context at playhead (bounded, stale-guarded)
+  useEffect(() => {
+    if (!caseId || !ws.activeAsset || ws.activeAsset.status === "failed") return;
+    const aid = ws.activeAsset.id;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`/api/cases/${caseId}/assets/${aid}/context?at_ms=${Math.round(playheadMs)}`, {
+        signal: controller.signal,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => { if (!cancelled && data) setContextState(data); })
+        .catch(() => {});
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
+  }, [caseId, ws.activeAsset?.id, playheadMs]);
+
+  const handleCaptureFrame = useCallback(async () => {
+    const currentAsset = ws.activeAsset;
+    if (!currentAsset || currentAsset.status !== "ready") return;
+    setCapturing(true);
+    setCaptureError(null);
+    try {
+      const res = await fetch(`/api/cases/${caseId}/captures`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ asset_id: currentAsset.id, at_ms: Math.round(playheadMs), note: `Captured at ${formatShortTime(playheadMs)} during review` }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
+    } catch (err: unknown) {
+      setCaptureError((err as Error).message ?? "Capture failed");
+    } finally {
+      setCapturing(false);
+    }
+  }, [caseId, ws.activeAsset, playheadMs]);
+
   if (ws.loadState === "loading") {
     return (
       <div
@@ -216,47 +257,6 @@ export function WorkspacePage() {
       </div>
     );
   }
-
-  // Fetch procedural context at playhead (bounded, stale-guarded)
-  useEffect(() => {
-    if (!caseId || !ws.activeAsset || ws.activeAsset.status === "failed") return;
-    const aid = ws.activeAsset.id;
-    let cancelled = false;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      fetch(`/api/cases/${caseId}/assets/${aid}/context?at_ms=${Math.round(playheadMs)}`, {
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => { if (!cancelled && data) setContextState(data); })
-        .catch(() => {});
-    }, 300);
-    return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
-  }, [caseId, ws.activeAsset?.id, playheadMs]);
-
-  const handleCaptureFrame = useCallback(async () => {
-    const currentAsset = ws.activeAsset;
-    if (!currentAsset || currentAsset.status !== "ready") return;
-    setCapturing(true);
-    setCaptureError(null);
-    try {
-      const res = await fetch(`/api/cases/${caseId}/captures`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ asset_id: currentAsset.id, at_ms: Math.round(playheadMs), note: `Captured at ${formatShortTime(playheadMs)} during review` }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
-    } catch (err: unknown) {
-      setCaptureError((err as Error).message ?? "Capture failed");
-    } finally {
-      setCapturing(false);
-    }
-  }, [caseId, ws.activeAsset, playheadMs]);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
