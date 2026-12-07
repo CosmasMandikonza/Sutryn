@@ -78,3 +78,29 @@ class SourceCapture(SQLModel, table=True):
     actor: str = "local_reviewer"
     note: Optional[str] = None
     created_at: datetime = Field(default_factory=_now)
+
+class ToolRequestLedger(SQLModel, table=True):
+    """
+    Durable, case-bound record of every session tool request (Issue #8 §5).
+
+    Replaces the in-memory replay set: replayed request_ids are rejected
+    across server restarts. The request's case/asset/timestamp are FROZEN at
+    dispatch time — consequential effects (capture) must use the frozen
+    identity, and the browser ACK records the ACTUAL observed outcome here
+    before any voice/typed caller may treat the action as completed.
+    """
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    asset_id: Optional[UUID] = Field(default=None, index=True)
+    request_id: str = Field(index=True)
+    session_id: str = "typed"
+    tool_name: str
+    frozen_params_json: str = "{}"
+    # dispatched | applied | failed
+    status: str = Field(default="dispatched", index=True)
+    # ACTUAL observed outcome reported by the frontend after applying the
+    # client action (e.g. actual playhead, actual playback state, capture id)
+    outcome_json: Optional[str] = Field(default=None)
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)

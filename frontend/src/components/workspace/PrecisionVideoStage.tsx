@@ -28,6 +28,9 @@ interface PrecisionVideoStageProps {
   onSelectScene?: (scene: MediaObservation) => void;
   onTimeChange?: (currentTimeMs: number) => void;
   onPlaybackChange?: (telemetry: PlaybackTelemetry) => void;
+  /** Fires on the video element's REAL seeked event — distinguishes a
+   * requested seek from the actually-applied playhead (Issue #8 §5 ACK). */
+  onSeekedMs?: (actualMs: number) => void;
 }
 
 function formatTimecode(seconds: number): string {
@@ -49,6 +52,7 @@ export function PrecisionVideoStage({
   onSelectScene,
   onTimeChange,
   onPlaybackChange,
+  onSeekedMs,
 }: PrecisionVideoStageProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const pendingSeekRef = useRef<number | null>(null);
@@ -90,19 +94,31 @@ export function PrecisionVideoStage({
     pendingSeekRef.current = null;
   }, [seekTarget, onTimeChange]);
 
-  // Tool-driven playback control (same seq-command idiom as seekTarget)
+  // Tool-driven playback control (same seq-command idiom as seekTarget).
+  // Autoplay rejection is surfaced through the existing telemetry channel so
+  // the tool ACK reports the ACTUAL outcome, never an assumed success.
   useEffect(() => {
     if (!playbackCommand) return;
     const v = videoRef.current;
     if (!v) return;
     if (playbackCommand.state === "playing") {
-      v.play().catch(() => {
-        /* surfaced via existing playback telemetry handlers */
+      v.play().catch((e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        const info: PlaybackErrorInfo = {
+          kind: "play_rejected",
+          code: v.error?.code ?? null,
+          httpStatus: null,
+          headline: "Playback could not start",
+          detail: msg || "Browser blocked or rejected media playback (autoplay policy).",
+        };
+        setErrorInfo(info);
+        setPlaying(false);
+        onPlaybackChange?.({ status: "error", error: info });
       });
     } else {
       v.pause();
     }
-  }, [playbackCommand]);
+  }, [playbackCommand, onPlaybackChange]);
 
   const diagnoseMediaError = useCallback(
     async (videoEl: HTMLVideoElement, expectedSrc: string) => {
@@ -330,6 +346,18 @@ export function PrecisionVideoStage({
           preload="auto"
           playsInline
           onClick={togglePlay}
+          onPlay={() => {
+            setPlaying(true);
+            onPlaybackChange?.({ status: "playing", error: null });
+          }}
+          onPause={() => {
+            setPlaying(false);
+            onPlaybackChange?.({ status: "ready", error: null });
+          }}
+          onSeeked={(e) => {
+            const v = e.target as HTMLVideoElement;
+            onSeekedMs?.(Math.round(v.currentTime * 1000));
+          }}
           onLoadedMetadata={(e) => {
             const v = e.target as HTMLVideoElement;
             setDuration(v.duration);

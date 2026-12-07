@@ -11,6 +11,12 @@ interface AnatomyStageProps {
   /** When true the stage expands to fill the whole main region (explicit user action only). */
   expanded?: boolean;
   onToggleExpanded?: () => void;
+  /** Seq-tagged request to select a structure (tool execution). The stage
+   * validates the id against ACTUAL loaded manifest assets; the effect only
+   * fires for ids that exist. */
+  focusRequest?: { structureId: string; seq: number } | null;
+  /** Reports the ACTUAL selected structure id (or null) for ACK verification. */
+  onSelectionChange?: (structureId: string | null) => void;
 }
 
 type StageState =
@@ -32,7 +38,13 @@ type StageState =
  * - Reference-only labeling: generic reference anatomy, NEVER patient-registered,
  *   and never auto-associated with a case recording.
  */
-export function AnatomyStage({ manifest, expanded = false, onToggleExpanded }: AnatomyStageProps) {
+export function AnatomyStage({
+  manifest,
+  expanded = false,
+  onToggleExpanded,
+  focusRequest,
+  onSelectionChange,
+}: AnatomyStageProps) {
   const mountRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -44,6 +56,27 @@ export function AnatomyStage({ manifest, expanded = false, onToggleExpanded }: A
   const originalMaterialsRef = useRef<Map<string, THREE.Material | THREE.Material[]>>(new Map());
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  // Tool-driven focus: only applied when the requested id EXISTS in the
+  // actually-loaded manifest geometry; onSelectionChange reports the result.
+  const appliedFocusSeqRef = useRef(0);
+  useEffect(() => {
+    if (!focusRequest || focusRequest.seq === appliedFocusSeqRef.current) return;
+    appliedFocusSeqRef.current = focusRequest.seq;
+    const exists = manifest.assets.some((a) => a.structure_id === focusRequest.structureId);
+    if (exists) {
+      setSelectedId(focusRequest.structureId);
+      setIsolated(false);
+      onSelectionChange?.(focusRequest.structureId);
+    } else {
+      onSelectionChange?.(null);
+    }
+  }, [focusRequest, manifest, onSelectionChange]);
+
+  useEffect(() => {
+    onSelectionChange?.(selectedId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
   const [isolated, setIsolated] = useState(false);
   const [stageState, setStageState] = useState<StageState>({
     phase: "loading",

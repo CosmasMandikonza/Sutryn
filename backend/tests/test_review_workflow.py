@@ -188,6 +188,50 @@ def test_tool_dispatch_playback_and_replay_rejection(client):
     assert resp.json()["detail"]["code"] == "REPLAYED_REQUEST_ID"
 
 
+def test_tool_ack_ledger_records_actual_outcome(client):
+    """Durable case-bound ledger: replay rejected across requests; the ACK
+    records the ACTUAL observed outcome; double-ACK and unknown ids rejected."""
+    case = _create_case(client, "Tools ACK Ledger")
+    rid = str(uuid.uuid4())
+
+    resp = _dispatch(client, case["id"], "set_playback", rid, params={"state": "paused"})
+    assert resp.status_code == 200
+    assert resp.json()["ack_required"] is True
+    assert resp.json()["request_id"] == rid
+
+    # Replay is rejected (durable ledger row exists)
+    replay = _dispatch(client, case["id"], "set_playback", rid, params={"state": "paused"})
+    assert replay.status_code == 409
+
+    # ACK with the ACTUAL observed outcome
+    ack = client.post(
+        f"/api/cases/{case['id']}/session/tools/ack",
+        json={"request_id": rid, "outcome": "applied", "actual": {"playback_status": "ready"}},
+    )
+    assert ack.status_code == 200
+    assert ack.json()["status"] == "applied"
+
+    # Double-ACK rejected; unknown request id rejected
+    again = client.post(
+        f"/api/cases/{case['id']}/session/tools/ack",
+        json={"request_id": rid, "outcome": "applied", "actual": {}},
+    )
+    assert again.status_code == 409
+    missing = client.post(
+        f"/api/cases/{case['id']}/session/tools/ack",
+        json={"request_id": str(uuid.uuid4()), "outcome": "applied", "actual": {}},
+    )
+    assert missing.status_code == 404
+
+    # The ledger is case-bound: another case cannot ACK this request
+    other = _create_case(client, "Other Case")
+    cross = client.post(
+        f"/api/cases/{other['id']}/session/tools/ack",
+        json={"request_id": rid, "outcome": "applied", "actual": {}},
+    )
+    assert cross.status_code == 404
+
+
 def test_tool_dispatch_unknown_tool_rejected(client):
     case = _create_case(client, "Tools Unknown")
     resp = _dispatch(client, case["id"], "delete_everything", str(uuid.uuid4()))

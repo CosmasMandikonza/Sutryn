@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -123,8 +123,11 @@ export function WorkspacePage() {
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [playbackCommand, setPlaybackCommand] = useState<{ state: "playing" | "paused"; seq: number } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ structureId: string; seq: number } | null>(null);
 
+  const playbackStateRef = useRef<PlaybackTelemetry>({ status: "loading", error: null });
   const handlePlaybackChange = useCallback((next: PlaybackTelemetry) => {
+    playbackStateRef.current = next;
     setPlayback(next);
   }, []);
 
@@ -194,56 +197,173 @@ export function WorkspacePage() {
   const handleCaptureFrame = useCallback(async () => {
     const currentAsset = ws.activeAsset;
     if (!currentAsset || currentAsset.status !== "ready") return;
-    setCapturing(true);
-    setCaptureError(null);
     try {
-      const res = await fetch(`/api/cases/${caseId}/captures`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ asset_id: currentAsset.id, at_ms: Math.round(playheadMs), note: `Captured at ${formatShortTime(playheadMs)} during review` }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
+      await captureAt(currentAsset.id, Math.round(playheadMs));
     } catch (err: unknown) {
       setCaptureError((err as Error).message ?? "Capture failed");
-    } finally {
-      setCapturing(false);
     }
-  }, [caseId, ws.activeAsset, playheadMs]);
+  }, [ws.activeAsset, playheadMs, captureAt]);
 
-  // Executes client actions returned by the allowlisted tool registry (VoiceDock).
-  // Seek/select reuses the citation plumbing; playback uses the seq command channel.
+  // ---------------------------------------------------------------------------
+  // Tool ACK plumbing (Issue #8 SS5 / PR #30 review): a tool action is only
+  // "applied" when the ACTUAL player/anatomy state confirms the effect -
+  // never because the server dispatched it.
+  // ---------------------------------------------------------------------------
+  const seekAckRef = useRef<((actualMs: number) => void) | null>(null);
+  const anatomySelectionRef = useRef<string | null>(null);
+
+  const handleStageSeeked = useCallback((actualMs: number) => {
+    const resolve = seekAckRef.current;
+    if (resolve) {
+      seekAckRef.current = null;
+      resolve(actualMs);
+    }
+  }, []);
+
+  const handleAnatomySelection = useCallback((structureId: string | null) => {
+    anatomySelectionRef.current = structureId;
+  }, []);
+
+  function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<T>((_, reject) => window.setTimeout(() => reject(new Error(message)), ms)),
+    ]);
+  }
+
+  function waitForSeeked(): Promise<number> {
+    return new Promise<number>((resolve) => {
+      seekAckRef.current = resolve;
+    });
+  }
+
+  function waitForPlayback(): Promise<PlaybackTelemetry> {
+    return new Promise<PlaybackTelemetry>((resolve) => {
+      const started = Date.now();
+      const initial = playbackStateRef.current.status;
+      const timer = window.setInterval(() => {
+        const now = playbackStateRef.current;
+        const changed = now.status !== initial || now.error !== null;
+        if (changed || Date.now() - started > 4000) {
+          window.clearInterval(timer);
+          resolve(now);
+        }
+      }, 120);
+    });
+  }
+
+  // Capture with FROZEN identity: the asset/timestamp requested by the tool
+  // are the ones persisted - never the playhead at confirmation time.
+  const captureAt = useCallback(
+    async (assetId: string, atMs: number): Promise<{ id: string; at_ms: number; asset_id: string }> => {
+      setCapturing(true);
+      setCaptureError(null);
+      try {
+        const res = await fetch(`/api/cases/${caseId}/captures`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ asset_id: assetId, at_ms: Math.round(atMs), note: `Captured at ${formatShortTime(atMs)} during review` }),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
+        return data;
+      } finally {
+        setCapturing(false);
+      }
+    },
+    [caseId],
+  );
+
+  type ToolApplyResult = { ok: boolean; actual?: Record<string, unknown>; error?: string };
+
   const handleToolClientAction = useCallback(
-    (action: { action: string } & Record<string, unknown>) => {
+    async (action: { action: string } & Record<string, unknown>): Promise<ToolApplyResult> => {
       switch (action.action) {
         case "set_playback": {
           const state = action.state === "playing" ? "playing" : "paused";
-          setPlaybackCommand((prev) => ({ state, seq: (prev?.seq ?? 0) + 1 }));
-          break;
+          setPlaybackCommand((prev) => ({ state: state as "playing" | "paused", seq: (prev?.seq ?? 0) + 1 }));
+          try {
+            const actual = await withTimeout(waitForPlayback(), 4500, "No playback state change observed");
+            if (actual.error) {
+              return { ok: false, error: `Playback rejected: ${actual.error.headline} - ${actual.error.detail}` };
+            }
+            return { ok: true, actual: { playback_status: actual.status } };
+          } catch (e) {
+            return { ok: false, error: (e as Error).message };
+          }
         }
         case "seek":
         case "seek_and_select": {
           const targetAsset = typeof action.asset_id === "string" ? action.asset_id : ws.activeAsset?.id;
           const atMs = typeof action.at_ms === "number" ? action.at_ms : typeof action.start_ms === "number" ? action.start_ms : undefined;
-          if (targetAsset && atMs !== undefined) ws.selectCitation(targetAsset, atMs);
-          break;
+          if (!targetAsset || atMs === undefined) {
+            return { ok: false, error: "Missing target recording or timestamp" };
+          }
+          if (!ws.assets.some((a) => a.id === targetAsset)) {
+            return { ok: false, error: "Target recording is not part of this case" };
+          }
+          ws.selectCitation(targetAsset, atMs);
+          try {
+            const actualMs = await withTimeout(waitForSeeked(), 4500, "Player did not confirm the seek");
+            if (Math.abs(actualMs - atMs) > 700) {
+              return { ok: false, actual: { requested_ms: atMs, actual_ms: actualMs }, error: `Player applied ${actualMs}ms instead of ${atMs}ms` };
+            }
+            return { ok: true, actual: { asset_id: targetAsset, requested_ms: atMs, actual_ms: actualMs } };
+          } catch (e) {
+            return { ok: false, error: (e as Error).message };
+          }
         }
-        case "open_anatomy":
-        case "focus_structure":
+        case "open_anatomy": {
           setActiveTab("anatomy");
-          break;
-        case "capture_source_frame":
-          void handleCaptureFrame();
-          break;
+          return { ok: true, actual: { inspector_tab: "anatomy" } };
+        }
+        case "focus_structure": {
+          const structureId = typeof action.structure_id === "string" ? action.structure_id : "";
+          if (!structureId) return { ok: false, error: "structure_id required" };
+          if (!anatomyManifest) return { ok: false, error: "Anatomy manifest not loaded" };
+          setActiveTab("anatomy");
+          anatomySelectionRef.current = null;
+          setFocusRequest((prev) => ({ structureId, seq: (prev?.seq ?? 0) + 1 }));
+          // The stage validates against actually-loaded geometry and reports
+          // the real selection via handleAnatomySelection.
+          await new Promise((r) => window.setTimeout(r, 400));
+          if (anatomySelectionRef.current === structureId) {
+            return { ok: true, actual: { focused_structure: structureId } };
+          }
+          return {
+            ok: false,
+            actual: { focused_structure: anatomySelectionRef.current },
+            error: `Structure "${structureId}" is not present in the loaded anatomy geometry`,
+          };
+        }
+        case "capture_source_frame": {
+          const assetId = typeof action.asset_id === "string" ? action.asset_id : ws.activeAsset?.id;
+          const atMs = typeof action.at_ms === "number" ? action.at_ms : Math.round(playheadMs);
+          if (!assetId) return { ok: false, error: "No target recording selected" };
+          try {
+            const record = await captureAt(assetId, atMs);
+            const identityHolds = record.asset_id === assetId && record.at_ms === Math.round(atMs);
+            if (!identityHolds) {
+              return { ok: false, actual: record, error: "Persisted capture identity does not match the request" };
+            }
+            return { ok: true, actual: { capture_id: record.id, asset_id: record.asset_id, at_ms: record.at_ms } };
+          } catch (e) {
+            return { ok: false, error: (e as Error).message };
+          }
+        }
+        case "open_report": {
+          setReportOpen(true);
+          return { ok: true, actual: { report_drawer: "opened" } };
+        }
         default:
-          break;
+          return { ok: false, error: `No verified application path for action "${action.action}"` };
       }
     },
-    [ws.selectCitation, ws.activeAsset?.id, handleCaptureFrame],
+    [ws.assets, ws.activeAsset?.id, ws.selectCitation, playheadMs, captureAt, anatomyManifest],
   );
 
   if (ws.loadState === "loading") {
@@ -581,6 +701,7 @@ export function WorkspacePage() {
                   onSelectScene={handleSceneSelect}
                   onTimeChange={setPlayheadMs}
                   onPlaybackChange={handlePlaybackChange}
+                  onSeekedMs={handleStageSeeked}
                 />
               )}
 
@@ -1646,7 +1767,11 @@ export function WorkspacePage() {
                   </div>
                 )}
                 {anatomyManifest ? (
-                  <AnatomyStage manifest={anatomyManifest} />
+                  <AnatomyStage
+                    manifest={anatomyManifest}
+                    focusRequest={focusRequest}
+                    onSelectionChange={handleAnatomySelection}
+                  />
                 ) : (
                   !anatomyError && (
                     <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
