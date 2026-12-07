@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Command, Loader2, MousePointerClick } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Command, Loader2, Mic, MicOff, MousePointerClick } from "lucide-react";
 
 type ToolApplyResult = { ok: boolean; actual?: Record<string, unknown>; error?: string };
 
@@ -265,6 +265,259 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Server-side Gemini Live voice path (Issue #8 contract §5). Push-to-talk
+  // only — no background capture. When the server reports the adapter is
+  // unconfigured, the dock states voice is OFFLINE and the typed path above
+  // remains the tool surface. No fake voice animation, ever.
+  // ---------------------------------------------------------------------------
+  type VoiceStatus = "idle" | "connecting" | "connected" | "offline_unconfigured" | "mic_denied" | "error";
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
+  const [talking, setTalking] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const processorRef = useRef<AudioWorkletNode | ScriptProcessorNode | null>(null);
+  const playingCtxRef = useRef<AudioContext | null>(null);
+
+  const closeVoice = useCallback(() => {
+    wsRef.current?.close();
+    wsRef.current = null;
+    if (processorRef.current) {
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        /* already disconnected */
+      }
+      processorRef.current = null;
+    }
+    micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micStreamRef.current = null;
+    setTalking(false);
+  }, []);
+
+  useEffect(() => closeVoice, [closeVoice]);
+
+  function int16ToBase64(int16: Int16Array): string {
+    const bytes = new Uint8Array(int16.buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+  }
+
+  function base64ToInt16(b64: string): Int16Array {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return new Int16Array(bytes.buffer);
+  }
+
+  function playPcmChunk(b64: string) {
+    if (!playingCtxRef.current) {
+      playingCtxRef.current = new AudioContext({ sampleRate: 24000 });
+    }
+    const ctx = playingCtxRef.current;
+    const pcm = base64ToInt16(b64);
+    const buffer = ctx.createBuffer(1, pcm.length, ctx.sampleRate);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < pcm.length; i += 1) channel[i] = pcm[i] / 32768;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start();
+  }
+
+  const connectVoice = useCallback(async () => {
+    if (voiceStatus === "connecting" || voiceStatus === "connected") return;
+    setVoiceStatus("connecting");
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/cases/${caseId}/voice`);
+    wsRef.current = ws;
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data as string) as { type: string } & Record<string, unknown>;
+      if (msg.type === "status") {
+        const s = msg.adapter_status as string;
+        if (s === "connected") setVoiceStatus("connected");
+        else if (s === "offline_unconfigured") {
+          setVoiceStatus("offline_unconfigured");
+          pushEntry({
+            command: "",
+            tool: null,
+            status: null,
+            message: String(msg.message),
+            kind: "info",
+          });
+          closeVoice();
+        } else if (s === "unavailable" || s === "closed") {
+          setVoiceStatus("idle");
+        }
+      } else if (msg.type === "audio") {
+        playPcmChunk(String(msg.data_b64));
+      } else if (msg.type === "transcript") {
+        pushEntry({ command: "", tool: null, status: null, message: String(msg.text), kind: "info" });
+      } else if (msg.type === "tool_ack_required") {
+        // The model called a tool with a client effect. Route it through the
+        // SAME verified application path as typed commands, then send the
+        // actual outcome back so the model is told only real results.
+        const requestId = String(msg.request_id);
+        const action = (msg.client_action ?? {}) as { action: string } & Record<string, unknown>;
+        void (async () => {
+          const result = await onClientAction(action);
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(
+              JSON.stringify({
+                type: "ack",
+                request_id: requestId,
+                outcome: result.ok ? "applied" : "failed",
+                actual: result.actual ?? {},
+                error_message: result.error ?? null,
+              }),
+            );
+          }
+        })();
+      } else if (msg.type === "tool_result") {
+        pushEntry({
+          command: "",
+          tool: String(msg.tool ?? ""),
+          status: msg.ok ? "ok" : "failed",
+          message: msg.ok
+            ? `Voice tool applied${msg.actual ? `: ${JSON.stringify(msg.actual)}` : ""}`
+            : `Voice tool NOT applied: ${String(msg.error ?? msg.message ?? "unverified")}`,
+          kind: msg.ok ? "verified" : "error",
+        });
+      } else if (msg.type === "error") {
+        pushEntry({ command: "", tool: null, status: "failed", message: String(msg.message), kind: "error" });
+      }
+    };
+    ws.onerror = () => setVoiceStatus("error");
+    ws.onclose = () => {
+      if (voiceStatusRef.current === "connected") setVoiceStatus("idle");
+    };
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("Voice socket connection failed"));
+    });
+    ws.send(JSON.stringify({ type: "start", session_id: sessionRef.current }));
+  }, [caseId, voiceStatus, closeVoice, pushEntry]);
+
+  const voiceStatusRef = useRef<VoiceStatus>("idle");
+  useEffect(() => {
+    voiceStatusRef.current = voiceStatus;
+  }, [voiceStatus]);
+
+  async function startTalking() {
+    if (voiceStatus !== "connected" || talking) return;
+    try {
+      if (!micStreamRef.current) {
+        micStreamRef.current = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+        });
+      }
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioContext({ sampleRate: 16000 });
+      }
+      const ctx = audioCtxRef.current;
+      await ctx.resume();
+      const source = ctx.createMediaStreamSource(micStreamRef.current);
+      const workletCode = `class PCM16Tap extends AudioWorkletProcessor {
+  process(inputs) {
+    const input = inputs[0][0];
+    if (input) {
+      const pcm = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      this.port.postMessage(pcm);
+    }
+    return true;
+  }
+}
+registerProcessor("pcm16-tap", PCM16Tap);`;
+      try {
+        const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+        await ctx.audioWorklet.addModule(blobUrl);
+        const node = new AudioWorkletNode(ctx, "pcm16-tap");
+        node.port.onmessage = (e) => {
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: "audio", data_b64: int16ToBase64(e.data as Int16Array) }));
+          }
+        };
+        source.connect(node);
+        processorRef.current = node;
+      } catch {
+        // AudioWorklet unsupported — ScriptProcessor fallback (same 16k mono PCM)
+        const node = ctx.createScriptProcessor(4096, 1, 1);
+        node.onaudioprocess = (e) => {
+          const input = e.inputBuffer.getChannelData(0);
+          const pcm = new Int16Array(input.length);
+          for (let i = 0; i < input.length; i += 1) {
+            const s = Math.max(-1, Math.min(1, input[i]));
+            pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+          }
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: "audio", data_b64: int16ToBase64(pcm) }));
+          }
+        };
+        source.connect(node);
+        node.connect(ctx.destination);
+        processorRef.current = node;
+      }
+      setTalking(true);
+    } catch (e) {
+      const name = (e as DOMException).name;
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        setVoiceStatus("mic_denied");
+        pushEntry({
+          command: "",
+          tool: null,
+          status: "failed",
+          message: "Microphone access denied — voice input unavailable. Typed commands remain fully functional.",
+          kind: "error",
+        });
+      } else {
+        setVoiceStatus("error");
+        pushEntry({ command: "", tool: null, status: "failed", message: `Microphone error: ${(e as Error).message}`, kind: "error" });
+      }
+      closeVoice();
+    }
+  }
+
+  function stopTalking(cancel: boolean) {
+    if (!talking) return;
+    if (cancel && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "cancel" }));
+    }
+    if (processorRef.current) {
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        /* node already torn down */
+      }
+      processorRef.current = null;
+    }
+    micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micStreamRef.current = null;
+    setTalking(false);
+  }
+
+  const voiceLabel = () => {
+    switch (voiceStatus) {
+      case "connected":
+        return talking ? "Listening — release to stop" : "Hold to talk";
+      case "connecting":
+        return "Connecting voice…";
+      case "offline_unconfigured":
+        return "Voice offline (no server key) — typed commands active";
+      case "mic_denied":
+        return "Microphone denied — typed commands active";
+      case "error":
+        return "Voice error — typed commands active";
+      default:
+        return "Enable voice (push-to-talk)";
+    }
+  };
+
   const statusColor = (status: string | null) => {
     if (!status) return "var(--rad-ink-muted)";
     if (status === "ok") return "#6EE7B7";
@@ -307,6 +560,29 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
             Run
           </button>
         </form>
+        <button
+          type="button"
+          onPointerDown={() => void startTalking()}
+          onPointerUp={() => stopTalking(false)}
+          onPointerLeave={() => stopTalking(false)}
+          onPointerCancel={() => stopTalking(true)}
+          onClick={async () => {
+            if (voiceStatus === "idle" || voiceStatus === "error") await connectVoice();
+          }}
+          disabled={voiceStatus === "connecting"}
+          aria-pressed={talking}
+          aria-label="Push to talk"
+          title={voiceLabel()}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors hover:bg-[#152B37] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] shrink-0"
+          style={{
+            background: talking ? "rgba(16,185,129,0.16)" : "transparent",
+            border: `1px solid ${talking ? "rgba(16,185,129,0.40)" : "var(--rad-border)"}`,
+            color: voiceStatus === "offline_unconfigured" || voiceStatus === "mic_denied" ? "var(--rad-ink-muted)" : talking ? "#6EE7B7" : "var(--rad-ink-secondary)",
+          }}
+        >
+          {voiceStatus === "offline_unconfigured" || voiceStatus === "mic_denied" ? <MicOff size={12} /> : <Mic size={12} />}
+          <span className="hidden lg:inline">{voiceLabel()}</span>
+        </button>
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}

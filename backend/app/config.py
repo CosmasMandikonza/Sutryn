@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     videodb_api_key: str = ""
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    # Server-side Gemini LIVE audio adapter model (Issue #8 contract SS5) —
+    # configurable, capability-checked at connect time, never hardcoded.
+    gemini_live_model: str = "gemini-2.5-flash-native-audio-latest"
 
     @property
     def allowed_mime_types_set(self) -> set[str]:
