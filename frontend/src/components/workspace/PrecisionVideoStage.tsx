@@ -346,18 +346,6 @@ export function PrecisionVideoStage({
           preload="auto"
           playsInline
           onClick={togglePlay}
-          onPlay={() => {
-            setPlaying(true);
-            onPlaybackChange?.({ status: "playing", error: null });
-          }}
-          onPause={() => {
-            setPlaying(false);
-            onPlaybackChange?.({ status: "ready", error: null });
-          }}
-          onSeeked={(e) => {
-            const v = e.target as HTMLVideoElement;
-            onSeekedMs?.(Math.round(v.currentTime * 1000));
-          }}
           onLoadedMetadata={(e) => {
             const v = e.target as HTMLVideoElement;
             setDuration(v.duration);
@@ -388,6 +376,8 @@ export function PrecisionVideoStage({
             const t = (e.target as HTMLVideoElement).currentTime;
             setCurrentTime(t);
             onTimeChange?.(Math.round(t * 1000));
+            // Tool ACK: report the REAL applied playhead (Issue #8 SS5)
+            onSeekedMs?.(Math.round(t * 1000));
           }}
           onPlay={() => {
             setPlaying(true);

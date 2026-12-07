@@ -103,6 +103,8 @@ export interface MediaObservation {
   width: number | null;
   height: number | null;
   provider: string;
+  /** live_model | deterministic | human | qa_fixture (backend app.evidence) */
+  evidence_kind?: string | null;
   summary: string;
   metadata_json: string | null;
   created_at: string;

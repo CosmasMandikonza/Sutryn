@@ -124,6 +124,9 @@ export function AnatomyStage({
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
     renderer.domElement.style.display = "block";
+    // StrictMode/re-mount guard: a stale canvas from a prior (disposed or
+    // interrupted) mount would stack on top of the live one and render black.
+    mount.querySelectorAll("canvas").forEach((stale) => stale.remove());
     mount.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 

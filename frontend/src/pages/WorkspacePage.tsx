@@ -194,6 +194,32 @@ export function WorkspacePage() {
     return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
   }, [caseId, ws.activeAsset?.id, playheadMs]);
 
+  // Capture with FROZEN identity: the asset/timestamp requested by the tool
+  // are the ones persisted - never the playhead at confirmation time.
+  const captureAt = useCallback(
+    async (assetId: string, atMs: number): Promise<{ id: string; at_ms: number; asset_id: string }> => {
+      setCapturing(true);
+      setCaptureError(null);
+      try {
+        const res = await fetch(`/api/cases/${caseId}/captures`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ asset_id: assetId, at_ms: Math.round(atMs), note: `Captured at ${formatShortTime(atMs)} during review` }),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
+        return data;
+      } finally {
+        setCapturing(false);
+      }
+    },
+    [caseId],
+  );
+
   const handleCaptureFrame = useCallback(async () => {
     const currentAsset = ws.activeAsset;
     if (!currentAsset || currentAsset.status !== "ready") return;
@@ -251,32 +277,6 @@ export function WorkspacePage() {
       }, 120);
     });
   }
-
-  // Capture with FROZEN identity: the asset/timestamp requested by the tool
-  // are the ones persisted - never the playhead at confirmation time.
-  const captureAt = useCallback(
-    async (assetId: string, atMs: number): Promise<{ id: string; at_ms: number; asset_id: string }> => {
-      setCapturing(true);
-      setCaptureError(null);
-      try {
-        const res = await fetch(`/api/cases/${caseId}/captures`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ asset_id: assetId, at_ms: Math.round(atMs), note: `Captured at ${formatShortTime(atMs)} during review` }),
-        });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
-        }
-        const data = await res.json();
-        setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
-        return data;
-      } finally {
-        setCapturing(false);
-      }
-    },
-    [caseId],
-  );
 
   type ToolApplyResult = { ok: boolean; actual?: Record<string, unknown>; error?: string };
 
@@ -476,6 +476,7 @@ export function WorkspacePage() {
       endMs: sc.end_media_time_ms,
       summary: sc.summary,
       modelGenerated: false,
+      evidenceKind: sc.evidence_kind ?? "deterministic",
       provider: sc.provider,
       uncertaintyNote:
         "Deterministic FFmpeg visual shift only — does not identify anatomical structures, surgical phase, or clinical status.",
