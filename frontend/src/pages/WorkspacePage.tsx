@@ -1477,7 +1477,12 @@ export function WorkspacePage() {
                     Generate from analysis
                   </button>
                 </div>
-                <ReviewCheckpoints caseId={caseId!} onSeekMs={ws.seekToMs} />
+                <ReviewCheckpoints
+                  caseId={caseId!}
+                  onSelectCitation={ws.selectCitation}
+                  playheadMs={playheadMs}
+                  activeAssetId={ws.activeAsset?.id ?? null}
+                />
               </div>
             )}
 

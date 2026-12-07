@@ -23,6 +23,7 @@ from uuid import UUID
 from sqlmodel import Session
 
 from app.models import ProcessingJob
+from app.models_review import CheckpointDefinition
 from app.services.context_pipeline import run_temporal_pipeline
 from app.services.providers import GeminiMultimodalProvider
 from tests.conftest import read_video_proc_laparoscopic
@@ -186,6 +187,137 @@ def test_tool_dispatch_playback_and_replay_rejection(client):
     resp = _dispatch(client, case["id"], "set_playback", rid, params={"state": "playing"})
     assert resp.status_code == 409
     assert resp.json()["detail"]["code"] == "REPLAYED_REQUEST_ID"
+
+
+def test_checkpoint_list_carries_question_evidence_revision_history(client):
+    """PR #30 review: checkpoint list exposes the educator review QUESTION,
+    actual supporting evidence with provenance, server revision, and the
+    append-only decision history; decisions POST uses the SERVER revision."""
+    case = _create_case(client, "Checkpoint Detail")
+    asset = _upload(client, case["id"], "clip.mp4", read_video_proc_laparoscopic())
+    _seed_temporal(client, case["id"], asset["id"])
+
+    # live-model-style definition on the seeded profile
+    from app.db import get_session
+    session_gen = client.app.dependency_overrides[get_session]()
+    req_session: Session = next(session_gen)
+    req_session.add(
+        CheckpointDefinition(
+            profile_id="generic_simulation",
+            profile_version="1.0.0",
+            trigger_activity="object_manipulation",
+            review_question="Review this manipulation segment - was the action visible and controlled?",
+            required_evidence_count=1,
+        )
+    )
+    req_session.commit()
+    try:
+        next(session_gen)
+    except StopIteration:
+        pass
+
+    generated = client.post(f"/api/cases/{case['id']}/checkpoints/generate").json()
+    # Seeded observations are qa_fixture-classified (no configured key), so
+    # generation must NOT fire — this is the provenance gate working.
+    assert generated == []
+
+    # Manual educator checkpoint works regardless of fixtures, with NO auto evidence
+    manual = client.post(
+        f"/api/cases/{case['id']}/checkpoints/manual",
+        json={
+            "asset_id": asset["id"],
+            "start_ms": 2500,
+            "review_question": "Was the phantom alignment steady through this span?",
+        },
+    )
+    assert manual.status_code == 201
+    body = manual.json()
+    assert body["review_question"].startswith("Was the phantom")
+    assert body["status"] == "pending_review"
+
+    listing = client.get(f"/api/cases/{case['id']}/checkpoints").json()
+    assert len(listing) == 1
+    cp = listing[0]
+    assert cp["review_question"].startswith("Was the phantom")
+    assert cp["state_revision"] == 0
+    assert cp["evidence"] == []
+    assert cp["decisions"] == []
+    assert cp["asset_id"] == asset["id"]
+
+    # Decision via SERVER revision, then history is returned
+    ok = client.post(
+        f"/api/cases/{case['id']}/checkpoints/{cp['id']}/decisions",
+        json={"decision": "confirmed", "note": "verified by educator", "expected_revision": 0},
+    )
+    assert ok.status_code == 201
+    stale = client.post(
+        f"/api/cases/{case['id']}/checkpoints/{cp['id']}/decisions",
+        json={"decision": "dismissed", "expected_revision": 0},
+    )
+    assert stale.status_code == 409
+
+    listing = client.get(f"/api/cases/{case['id']}/checkpoints").json()
+    cp = listing[0]
+    assert cp["status"] == "confirmed"
+    assert cp["state_revision"] == 1
+    assert len(cp["decisions"]) == 1
+    assert cp["decisions"][0]["revision"] == 1
+    assert cp["decisions"][0]["note"] == "verified by educator"
+
+
+def _seed_temporal(client, case_id: str, asset_id: str):
+    """Run the temporal pipeline with an injected mock double (qa_fixture provenance)."""
+    import json as _json
+    from types import SimpleNamespace
+    from uuid import UUID as _UUID
+
+    from app.db import get_session
+    from app.models import ProcessingJob as _Job
+    from app.services.context_pipeline import run_temporal_pipeline as _run
+    from app.services.providers import GeminiMultimodalProvider as _Prov
+
+    class _M:
+        def __init__(self, rs):
+            self.rs = rs
+            self.i = 0
+
+        def generate_content(self, *, model, contents, config=None):
+            r = self.rs[self.i]
+            self.i += 1
+            return SimpleNamespace(text=r)
+
+    def _w(start, end, desc):
+        return {
+            "relative_start_ms": start,
+            "relative_end_ms": end,
+            "description": desc,
+            "visible_instruments": [],
+            "visible_actions": [],
+            "visibility": "visible",
+            "uncertainty_note": "Test content label, not clinical finding.",
+            "activity_candidate": "object_manipulation",
+        }
+
+    responses = [
+        _json.dumps({"observations": [_w(0, 3000, "Slate with text overlay.")]}),
+        _json.dumps({"observations": [_w(1000, 5000, "Closure-check overlay.")]}),
+    ]
+    provider = _Prov(max_retries=1, retry_backoff_seconds=0.0, client_factory=lambda _k: SimpleNamespace(models=_M(responses)))
+    session_gen = client.app.dependency_overrides[get_session]()
+    req_session: Session = next(session_gen)
+    bind = req_session.get_bind()
+    job = _Job(
+        case_id=_UUID(case_id),
+        asset_id=_UUID(asset_id),
+        mode="temporal",
+        profile_id="generic_simulation",
+        sampling_fps=0.5,
+        max_frames=10,
+    )
+    req_session.add(job)
+    req_session.commit()
+    req_session.refresh(job)
+    _run(job.id, lambda: Session(bind), provider=provider)
 
 
 def test_tool_ack_ledger_records_actual_outcome(client):
