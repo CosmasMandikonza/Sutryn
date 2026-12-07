@@ -11,7 +11,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -53,6 +53,27 @@ class BriefingUpdate(BaseModel):
     equipment_notes: Optional[str] = Field(default=None, max_length=2000)
 
 
+def _read_briefing_meta(case) -> dict:
+    """Structured briefing fields. Primary storage is case.briefing_json;
+    legacy cases that stored briefing keys inside the description JSON are
+    read as a fallback (never written back)."""
+    if case.briefing_json:
+        try:
+            meta = json.loads(case.briefing_json)
+            if isinstance(meta, dict):
+                return meta
+        except json.JSONDecodeError:
+            pass
+    if case.description:
+        try:
+            meta = json.loads(case.description)
+            if isinstance(meta, dict):
+                return meta
+        except json.JSONDecodeError:
+            pass
+    return {}
+
+
 @router.get("/briefing")
 def get_briefing(case_id: UUID, session: Session = Depends(get_session)):
     """Structured briefing from actual entered case info — editable, persisted."""
@@ -61,16 +82,13 @@ def get_briefing(case_id: UUID, session: Session = Depends(get_session)):
     case = session.get(Case, case_id)
     if not case:
         raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})
-    briefing_meta = {}
-    if case.description:
-        try:
-            briefing_meta = json.loads(case.description)
-        except (json.JSONDecodeError, KeyError):
-            pass
+    briefing_meta = _read_briefing_meta(case)
     return {
         "case_id": str(case.id),
         "title": case.title or "Not provided",
         "procedure_type": case.procedure_type or "Not provided",
+        # The user's own case description prose — returned VERBATIM, never
+        # replaced by briefing JSON.
         "description": case.description or "Not provided",
         "simulation_objectives": briefing_meta.get("simulation_objectives", "Not provided"),
         "equipment_notes": briefing_meta.get("equipment_notes", "Not provided"),
@@ -80,21 +98,27 @@ def get_briefing(case_id: UUID, session: Session = Depends(get_session)):
 
 @router.put("/briefing")
 def update_briefing(case_id: UUID, payload: BriefingUpdate, session: Session = Depends(get_session)):
-    """Persist editable briefing fields (objectives + equipment) into case description JSON."""
+    """Persist briefing fields into the DEDICATED briefing_json column.
+
+    PR #30 review (binding): the user's free-text case description must be
+    preserved byte-for-byte — briefing fields never touch case.description.
+    """
     from app.models import Case
 
     case = session.get(Case, case_id)
     if not case:
         raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})
     try:
-        existing = json.loads(case.description) if case.description else {}
+        existing = json.loads(case.briefing_json) if case.briefing_json else {}
+        if not isinstance(existing, dict):
+            existing = {}
     except (json.JSONDecodeError, TypeError):
         existing = {}
     if payload.simulation_objectives is not None:
         existing["simulation_objectives"] = payload.simulation_objectives
     if payload.equipment_notes is not None:
         existing["equipment_notes"] = payload.equipment_notes
-    case.description = json.dumps(existing)
+    case.briefing_json = json.dumps(existing)
     case.updated_at = _now()
     session.add(case)
     session.commit()
@@ -340,15 +364,19 @@ def create_source_capture(
     # Server-side extraction (verified against source duration)
     capture_dir = _media_root() / "captures" / str(case_id) / str(aid)
     capture_dir.mkdir(parents=True, exist_ok=True)
-    at_dt = payload.at_ms / 1000.0
-    img_name = f"capture_{payload.at_ms}ms.jpg"
+    # PR #30 review: captures are immutable artifacts — the file name carries a
+    # unique capture id so two captures at the same timestamp never overwrite
+    # each other, and the source hash is computed FRESH at capture time rather
+    # than reusing the cached upload hash (proves the exact bytes captured).
+    capture_uid = uuid4().hex[:12]
+    img_name = f"capture_{capture_uid}_{payload.at_ms}ms.jpg"
     img_path = capture_dir / img_name
     ok = _extract_single_frame(ffmpeg, source_path, payload.at_ms, img_path)
     if not ok:
         raise HTTPException(500, detail={"code": "CAPTURE_FAILED", "message": "FFmpeg frame extraction failed"})
 
     img_sha = hashlib.sha256(img_path.read_bytes()).hexdigest()
-    source_sha = asset.source_sha256 or compute_source_sha256(source_path)
+    source_sha = compute_source_sha256(source_path)
     img_rel = f"captures/{case_id}/{aid}/{img_name}"
 
     capture = SourceCapture(

@@ -17,7 +17,12 @@ class Case(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     title: str = Field(index=True)
     procedure_type: Optional[str] = Field(default=None)
+    # Free-text description entered by the user. NEVER overwritten by the
+    # briefing editor (PR #30 review: briefing PUT must not discard prose).
     description: Optional[str] = Field(default=None)
+    # Structured simulation briefing (JSON: simulation_objectives,
+    # equipment_notes). Stored SEPARATELY from the user's prose description.
+    briefing_json: Optional[str] = Field(default=None)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 

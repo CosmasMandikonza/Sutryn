@@ -28,12 +28,17 @@ export function DrawerShell({
     if (!open) return;
     restoreRef.current = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
+    // Lock background page scroll while the drawer is open (prevents the
+    // horizontal scrollbar bleed-through seen on narrow viewports).
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
       restoreRef.current?.focus?.();
     };
   }, [open, onClose]);

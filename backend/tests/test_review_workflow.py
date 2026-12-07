@@ -89,36 +89,75 @@ def test_briefing_defaults_and_put_roundtrip(client):
     assert resp.json()["simulation_objectives"] == "Complete 10 peg transfers"
 
 
-def test_briefing_put_preserves_unrelated_description_keys(client):
-    """PUT must not destroy unrelated keys already stored in the description JSON."""
+def test_briefing_put_never_touches_case_description(client):
+    """PR #30 review (binding): briefing fields persist in a dedicated column;
+    the user's description — prose OR JSON — is preserved byte-for-byte."""
     case = _create_case(client, "Briefing Migration")
-    # Seed description JSON with an unrelated key via the generic case PATCH API
+    prose = "Surgeon's own notes: practice suturing on the phantom, not clinical advice."
     resp = client.patch(
         f"/api/cases/{case['id']}",
-        json={"title": "Briefing Migration", "description": json.dumps({"operator_initials": "TS"})},
+        json={"title": "Briefing Migration", "description": prose},
     )
     assert resp.status_code == 200
 
     resp = client.put(
         f"/api/cases/{case['id']}/briefing",
-        json={"simulation_objectives": "Suture practice"},
+        json={"simulation_objectives": "Suture practice", "equipment_notes": "box trainer"},
     )
     assert resp.status_code == 200
-
-    resp = client.get(f"/api/cases/{case['id']}/briefing")
     data = resp.json()
     assert data["simulation_objectives"] == "Suture practice"
-    stored = json.loads(data["description"])
-    assert stored["operator_initials"] == "TS"
+    # Description prose is returned VERBATIM — never replaced by briefing JSON
+    assert data["description"] == prose
 
-    # Free-text (non-JSON) descriptions must not crash the endpoints
-    case2 = _create_case(client, "Free Text Case")
-    client.patch(f"/api/cases/{case2['id']}", json={"title": "Free Text Case", "description": "plain sentence"})
-    resp = client.get(f"/api/cases/{case2['id']}/briefing")
-    assert resp.status_code == 200
-    resp = client.put(f"/api/cases/{case2['id']}/briefing", json={"equipment_notes": "box trainer"})
-    assert resp.status_code == 200
-    assert resp.json()["equipment_notes"] == "box trainer"
+    case_after = client.get(f"/api/cases/{case['id']}").json()
+    assert case_after["description"] == prose
+
+    # Second PUT round-trip keeps prose intact
+    client.put(f"/api/cases/{case['id']}/briefing", json={"equipment_notes": "0-degree scope"})
+    assert client.get(f"/api/cases/{case['id']}").json()["description"] == prose
+    b = client.get(f"/api/cases/{case['id']}/briefing").json()
+    assert b["simulation_objectives"] == "Suture practice"
+    assert b["equipment_notes"] == "0-degree scope"
+
+    # Legacy JSON-in-description cases are read as a fallback without mutation
+    case2 = _create_case(client, "Legacy JSON Case")
+    client.patch(
+        f"/api/cases/{case2['id']}",
+        json={"title": "Legacy JSON Case", "description": json.dumps({"simulation_objectives": "legacy objective", "operator": "TS"})},
+    )
+    b2 = client.get(f"/api/cases/{case2['id']}/briefing").json()
+    assert b2["simulation_objectives"] == "legacy objective"
+    client.put(f"/api/cases/{case2['id']}/briefing", json={"simulation_objectives": "new objective"})
+    b2 = client.get(f"/api/cases/{case2['id']}/briefing").json()
+    assert b2["simulation_objectives"] == "new objective"
+    stored = json.loads(client.get(f"/api/cases/{case2['id']}").json()["description"])
+    assert stored["operator"] == "TS"  # legacy description untouched
+
+
+def test_capture_identity_is_immutable_and_fresh(client):
+    """Two captures at the SAME timestamp must not overwrite each other:
+    unique file per capture, fresh source hash, distinct artifacts."""
+    case = _create_case(client, "Capture Identity")
+    asset = _upload(client, case["id"], "clip.mp4", read_video_proc_laparoscopic())
+
+    r1 = client.post(
+        f"/api/cases/{case['id']}/captures",
+        json={"asset_id": asset["id"], "at_ms": 2000, "note": "first"},
+    )
+    r2 = client.post(
+        f"/api/cases/{case['id']}/captures",
+        json={"asset_id": asset["id"], "at_ms": 2000, "note": "second"},
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    c1, c2 = r1.json(), r2.json()
+    assert c1["image_url"] != c2["image_url"], "same-ms captures need distinct immutable files"
+    assert c1["id"] != c2["id"]
+    assert c1["image_sha256"] and c2["image_sha256"]
+    # Fresh source hash computed at capture time (64 hex chars)
+    assert len(c1["source_sha256"]) == 64
+    listing = client.get(f"/api/cases/{case['id']}/captures").json()
+    assert len(listing) == 2
 
 
 # ---------------------------------------------------------------------------

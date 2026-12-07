@@ -156,8 +156,8 @@ export function HaloSegmented({
             return (
               <Toggle
                 className={cn(
-                  "relative flex min-h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5",
-                  "text-[13px] font-medium tracking-tight antialiased cursor-pointer",
+                  "relative flex min-h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5",
+                  "text-[12.5px] font-medium tracking-tight antialiased cursor-pointer",
                   "outline-none transition-colors duration-150 ease-out",
                   "hover:text-[#EDF5F8] focus-visible:ring-2 focus-visible:ring-[#47AFC1]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#071015]",
                   "disabled:pointer-events-none disabled:opacity-45",
