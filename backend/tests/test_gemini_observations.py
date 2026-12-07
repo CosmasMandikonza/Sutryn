@@ -216,7 +216,10 @@ def test_gemini_sdk_contract_multimodal_frames_audio_nl_search_and_isolation(cli
     assert top["source_asset_id"] == asset_a["id"]
     assert top["start_ms"] == 4000
     assert top["end_ms"] == 6000
-    assert top["model_generated"] is True
+    # PR #30 P0: mock-provider run without a configured key is a QA fixture,
+    # not live model evidence — provenance is explicit, never assumed.
+    assert top["evidence_kind"] == "qa_fixture"
+    assert top["model_generated"] is False
     assert top["provider"] == "gemini"
     assert "gemini" in top["model_metadata"]
     assert top["uncertainty_note"] == "Phantom educational model only; not patient tissue."
@@ -229,7 +232,8 @@ def test_gemini_sdk_contract_multimodal_frames_audio_nl_search_and_isolation(cli
     ).json()
     assert spoken_res["status"] == "ok"
     assert spoken_res["hits"][0]["start_ms"] == 2500
-    assert spoken_res["hits"][0]["model_generated"] is True
+    assert spoken_res["hits"][0]["evidence_kind"] == "qa_fixture"
+    assert spoken_res["hits"][0]["model_generated"] is False
 
     # 5. Irrelevant query returns truthful no_evidence_found
     irrel = client.post(

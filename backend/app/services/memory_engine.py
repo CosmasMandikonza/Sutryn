@@ -36,6 +36,12 @@ from sqlalchemy import text
 from sqlmodel import Field, Session, SQLModel, select
 
 from app.config import get_settings
+from app.evidence import (
+    EVIDENCE_DETERMINISTIC,
+    EVIDENCE_LIVE_MODEL,
+    EVIDENCE_QA_FIXTURE,
+    classify_provider,
+)
 from app.models import MediaObservation, ProcessingJob, VideoAsset
 
 
@@ -86,6 +92,8 @@ class MemoryCitation:
     provider: str
     model_metadata: str
     model_generated: bool = False
+    # Canonical provenance (app.evidence): live_model | deterministic | human | qa_fixture
+    evidence_kind: str | None = None
     uncertainty_note: str | None = None
     artifact_url: str | None = None
     recording_filename: str | None = None
@@ -125,6 +133,8 @@ class MemoryIndexStatus:
     indexed_asset_ids: list[UUID] = field(default_factory=list)
     indexed_document_count: int = 0
     ai_observations_count: int = 0
+    # Observations produced by test doubles / unconfiguted runs — NEVER AI citations.
+    qa_fixture_count: int = 0
     deterministic_events_count: int = 0
     videodb_configured: bool = False
     gemini_configured: bool = False
@@ -679,15 +689,17 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
         fts_sql = text(
             f"""
             SELECT
-                observation_id, case_id, asset_id, modality,
-                start_ms, end_ms, provider, model_metadata,
-                artifact_relative_path, uncertainty_note, content,
-                bm25(memory_fts) AS rank
-            FROM memory_fts
+                f.observation_id, f.case_id, f.asset_id, f.modality,
+                f.start_ms, f.end_ms, f.provider, f.model_metadata,
+                f.artifact_relative_path, f.uncertainty_note, f.content,
+                bm25(memory_fts) AS rank,
+                m.evidence_kind
+            FROM memory_fts f
+            LEFT JOIN mediaobservation m ON replace(m.id,'-','') = replace(f.observation_id,'-','')
             WHERE memory_fts MATCH :q
-              AND case_id = :cid
-              AND modality IN ({mod_placeholders})
-            ORDER BY rank ASC, CAST(start_ms AS INTEGER) ASC
+              AND f.case_id = :cid
+              AND f.modality IN ({mod_placeholders})
+            ORDER BY rank ASC, CAST(f.start_ms AS INTEGER) ASC
             LIMIT :lim
             """
         )
@@ -699,14 +711,16 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
         fts_sql_no_match = text(
             f"""
             SELECT
-                observation_id, case_id, asset_id, modality,
-                start_ms, end_ms, provider, model_metadata,
-                artifact_relative_path, uncertainty_note, content,
-                0.0 AS rank
-            FROM memory_fts
-            WHERE case_id = :cid
-              AND modality IN ({mod_placeholders})
-            ORDER BY CAST(start_ms AS INTEGER) ASC
+                f.observation_id, f.case_id, f.asset_id, f.modality,
+                f.start_ms, f.end_ms, f.provider, f.model_metadata,
+                f.artifact_relative_path, f.uncertainty_note, f.content,
+                0.0 AS rank,
+                m.evidence_kind
+            FROM memory_fts f
+            LEFT JOIN mediaobservation m ON replace(m.id,'-','') = replace(f.observation_id,'-','')
+            WHERE f.case_id = :cid
+              AND f.modality IN ({mod_placeholders})
+            ORDER BY CAST(f.start_ms AS INTEGER) ASC
             LIMIT 200
             """
         )
@@ -764,6 +778,18 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             bm25_raw = float(r[11]) if r[11] is not None else 0.0
             # Convert SQLite BM25 (lower/more-negative is stronger) to bounded (0, 1] display score
             relevance = round(1.0 / (1.0 + max(0.0, 1.0 + bm25_raw)), 4)
+            # PR #30 P0: provenance comes from the classified column; legacy rows
+            # fall back to provider-based classification, never to "model" default.
+            kind_raw = r[12] if len(r) > 12 else None
+            evidence_kind = (
+                str(kind_raw)
+                if kind_raw
+                else (
+                    classify_provider(str(r[6]))
+                    if obs_modality in ("ai_observation", "transcript_segment")
+                    else EVIDENCE_DETERMINISTIC
+                )
+            )
 
             hits.append(
                 MemoryCitation(
@@ -776,7 +802,8 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
                     extraction_source=obs_modality,
                     provider=str(r[6]),
                     model_metadata=str(r[7]),
-                    model_generated=obs_modality in ("ai_observation", "transcript_segment"),
+                    model_generated=evidence_kind == EVIDENCE_LIVE_MODEL,
+                    evidence_kind=evidence_kind,
                     uncertainty_note=uncertainty,
                     artifact_url=f"/media/{artifact_rel}" if artifact_rel else None,
                     recording_filename=assets_by_id.get(aid_str),
@@ -815,6 +842,11 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
         if not obs:
             return None
         asset = self._session.get(VideoAsset, asset_id)
+        excerpt_kind = obs.evidence_kind or (
+            classify_provider(obs.provider)
+            if obs.modality in ("ai_observation", "transcript_segment")
+            else EVIDENCE_DETERMINISTIC
+        )
         return MemoryCitation(
             case_id=obs.case_id,
             source_asset_id=obs.asset_id,
@@ -825,7 +857,8 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             extraction_source=obs.modality,
             provider=obs.provider,
             model_metadata=obs.provider,
-            model_generated=obs.modality in ("ai_observation", "transcript_segment"),
+            model_generated=excerpt_kind == EVIDENCE_LIVE_MODEL,
+            evidence_kind=excerpt_kind,
             artifact_url=f"/media/{obs.artifact_relative_path}" if obs.artifact_relative_path else None,
             recording_filename=asset.original_filename if asset and asset.case_id == case_id else None,
             relevance_score=None,
@@ -853,8 +886,23 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
 
         asset_ids = sorted({UUID(str(r[0])) for r in rows}, key=str)
         modalities = sorted({str(r[1]) for r in rows})
-        ai_count = sum(1 for r in rows if str(r[1]) in ("ai_observation", "transcript_segment"))
-        det_count = len(rows) - ai_count
+        # PR #30 P0: AI citations count ONLY provably live-model observations.
+        # QA-fixture output (test doubles, unconfigured runs) is counted separately
+        # and never presented as model evidence. UUID storage differs between the
+        # ORM table (dashless CHAR(32)) and memory_fts rows (dashed str(UUID)),
+        # so comparisons are normalized with replace().
+        kind_rows = self._session.exec(  # type: ignore[arg-type]
+            text(
+                "SELECT evidence_kind FROM mediaobservation "
+                "WHERE replace(case_id,'-','') = :cid32 "
+                "AND modality IN ('ai_observation', 'transcript_segment')"
+            ).bindparams(cid32=str(case_id).replace("-", ""))
+        ).all()
+        ai_count = sum(1 for r in kind_rows if str(r[0]) == EVIDENCE_LIVE_MODEL)
+        qa_count = sum(1 for r in kind_rows if str(r[0]) == EVIDENCE_QA_FIXTURE)
+        det_count = len(rows) - ai_count - qa_count
+        if det_count < 0:
+            det_count = 0
 
         if running_job is not None:
             state: MemoryStatusState = "indexing_in_progress"
@@ -867,16 +915,23 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             )
         else:
             state = "indexed" if ai_count > 0 else "partial"
+            qa_note = (
+                f" {qa_count} QA-fixture observation(s) are present and are NOT counted as AI evidence."
+                if qa_count > 0
+                else ""
+            )
             if ai_count > 0:
                 msg = (
-                    f"SQLite FTS5 index active: {ai_count} model-generated observation(s) and "
+                    f"SQLite FTS5 index active: {ai_count} live-model observation(s) and "
                     f"{det_count} deterministic media event(s) across {len(asset_ids)} recording(s)."
+                    + qa_note
                 )
             else:
                 msg = (
                     f"SQLite FTS5 local index active over {det_count} deterministic media event(s) "
                     f"(FFmpeg scene transitions & audio checks) across {len(asset_ids)} recording(s). "
-                    "Gemini/VideoDB keys are not configured — no AI descriptions or spoken transcripts indexed."
+                    "Gemini/VideoDB keys are not configured — no live AI descriptions are counted as evidence."
+                    + qa_note
                 )
 
         return MemoryIndexStatus(
@@ -887,6 +942,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             indexed_asset_ids=asset_ids,
             indexed_document_count=len(rows),
             ai_observations_count=ai_count,
+            qa_fixture_count=qa_count,
             deterministic_events_count=det_count,
             videodb_configured=videodb_cfg,
             gemini_configured=gemini_cfg,
@@ -1037,6 +1093,7 @@ class VideoDBMemoryEngine(MemoryEngine):
                     provider=self.provider_name,
                     model_metadata="videodb",
                     model_generated=True,
+                    evidence_kind=EVIDENCE_LIVE_MODEL,
                     recording_filename=matched_asset.original_filename,
                     relevance_score=float(getattr(shot, "search_score", 0.0)) if hasattr(shot, "search_score") else None,
                     relevance_is_not_truth=True,

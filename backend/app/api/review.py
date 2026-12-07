@@ -26,6 +26,7 @@ from app.models_review import (
     ReviewDecision,
     SourceCapture,
 )
+from app.evidence import EVIDENCE_LIVE_MODEL, EVIDENCE_QA_FIXTURE, classify_provider
 from app.services.procedure_profiles import get_profile
 from app.services.context_pipeline import derive_context_states
 from app.services.storage import get_absolute_path, _media_root
@@ -170,6 +171,9 @@ def generate_checkpoints(case_id: UUID, session: Session = Depends(get_session))
         obs_rows = session.exec(
             select(TemporalObservation).where(TemporalObservation.job_id == latest_temporal.id)
         ).all()
+        # PR #30 P0: QA-fixture / deterministic rows can NEVER evidence a
+        # checkpoint — only provably live-model observations qualify.
+        obs_rows = [o for o in obs_rows if o.evidence_kind == EVIDENCE_LIVE_MODEL]
 
         # Review corr. 3 fix: use the CORRECTED context reducer (with visibility
         # filter, dedup, min-support) rather than raw activity_candidate matching.
@@ -424,6 +428,7 @@ def get_session_report_draft(case_id: UUID, session: Session = Depends(get_sessi
         if latest:
             rows = session.exec(select(TemporalObservation).where(TemporalObservation.job_id == latest.id)).all()
             for o in rows:
+                kind = o.evidence_kind or classify_provider(o.provider)
                 temporal_obs.append({
                     "asset_id": str(a.id),
                     "recording": a.original_filename,
@@ -432,8 +437,16 @@ def get_session_report_draft(case_id: UUID, session: Session = Depends(get_sessi
                     "description": o.description,
                     "activity": o.activity_candidate,
                     "visibility": o.visibility,
+                    # PR #30 P0: full provenance per finding — a consumer can
+                    # always tell model output from fixtures or pixel events.
+                    "evidence_kind": kind,
+                    "provider": o.provider,
+                    "model": o.model,
+                    "uncertainty_note": o.uncertainty_note,
+                    "observation_id": str(o.id),
                 })
     temporal_obs.sort(key=lambda x: x["start_ms"])
+    qa_fixture_present = any(f["evidence_kind"] == EVIDENCE_QA_FIXTURE for f in temporal_obs)
 
     captures = session.exec(select(SourceCapture).where(SourceCapture.case_id == case_id)).all()
     decisions = session.exec(select(ReviewDecision).where(ReviewDecision.case_id == case_id)).all()
@@ -457,5 +470,11 @@ def get_session_report_draft(case_id: UUID, session: Session = Depends(get_sessi
             {"id": str(cp.id), "status": cp.status, "start_ms": cp.start_ms} for cp in checkpoints
         ],
         "source_hashes": {str(a.id): a.source_sha256 for a in assets if a.source_sha256},
+        "qa_fixture_present": qa_fixture_present,
+        "provenance_note": (
+            "Each finding carries evidence_kind: live_model (configured provider call), "
+            "deterministic (local FFmpeg pixel/audio analysis), human (reviewer entry) or "
+            "qa_fixture (local test double). QA fixtures are never AI citations."
+        ),
         "disclaimer": "Simulation review draft — observations are model-generated or deterministic pixel events; not clinical findings.",
     }

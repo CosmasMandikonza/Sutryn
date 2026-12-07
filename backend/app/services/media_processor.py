@@ -32,6 +32,7 @@ from uuid import UUID
 
 from sqlmodel import Session
 
+from app.evidence import EVIDENCE_DETERMINISTIC, classify_provider
 from app.models import MediaObservation, ProcessingJob, VideoAsset
 from app.services.media_validator import MediaValidationError, validate_media_file
 from app.services.memory_engine import LocalSQLiteFTSMemoryEngine
@@ -339,6 +340,7 @@ def run_processing_job(
                     width=media_info.width,
                     height=media_info.height,
                     provider="ffmpeg_preprocessor",
+                    evidence_kind=EVIDENCE_DETERMINISTIC,
                     summary=(
                         f"Extracted source frame #{idx + 1} at {_format_ms(ts_ms)} "
                         f"({media_info.width}×{media_info.height}, {media_info.video_codec})"
@@ -412,6 +414,7 @@ def run_processing_job(
                         width=media_info.width,
                         height=media_info.height,
                         provider="ffmpeg_scene_detector",
+                        evidence_kind=EVIDENCE_DETERMINISTIC,
                         summary=(
                             f"Visual scene transition detected at {_format_ms(s_ms)} {luma_note}. "
                             "Deterministic FFmpeg pixel-change event (not clinical interpretation)."
@@ -475,6 +478,7 @@ def run_processing_job(
                     received_at=_now(),
                     artifact_relative_path=audio_rel,
                     provider="ffmpeg_preprocessor",
+                    evidence_kind=EVIDENCE_DETERMINISTIC,
                     summary=audio_summary,
                     metadata_json=json.dumps(
                         {
@@ -537,6 +541,7 @@ def run_processing_job(
                         width=matched_env.width if matched_env else media_info.width,
                         height=matched_env.height if matched_env else media_info.height,
                         provider=inference_result.provider,
+                        evidence_kind=classify_provider(inference_result.provider),
                         summary=ai_obs.summary,
                         metadata_json=json.dumps(
                             {

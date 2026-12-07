@@ -10,6 +10,11 @@ interface ReportFinding {
   description: string;
   activity: string | null;
   visibility: string;
+  evidence_kind?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  uncertainty_note?: string | null;
+  observation_id?: string | null;
 }
 
 interface ReportDraft {
@@ -22,6 +27,8 @@ interface ReportDraft {
   review_decisions: { checkpoint_id: string; decision: string; note: string | null; revision: number }[];
   checkpoints: { id: string; status: string; start_ms: number }[];
   source_hashes: Record<string, string>;
+  qa_fixture_present?: boolean;
+  provenance_note?: string;
   disclaimer: string;
 }
 
@@ -139,6 +146,12 @@ export function ReportDrawer({
             {report.disclaimer}
           </p>
 
+          {report.qa_fixture_present && (
+            <p className="m-0 text-xs leading-relaxed px-3 py-2 rounded-lg font-medium" style={{ background: "rgba(239,169,68,0.16)", border: "1px solid rgba(239,169,68,0.40)", color: "#FBD38D" }}>
+              QA fixtures present — findings marked "QA FIXTURE" were produced by a local test double, not a live model call. They are excluded from AI citation counts.
+            </p>
+          )}
+
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -168,8 +181,27 @@ export function ReportDrawer({
                   <span className="text-xs tabular-nums" style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}>
                     {formatMs(f.start_ms)}–{formatMs(f.end_ms)}
                   </span>
-                  <span className="text-[11px] px-2 py-0.5 rounded-full" style={{ background: "rgba(127,161,176,0.14)", color: "var(--rad-ink-secondary)" }}>
-                    {f.visibility}
+                  <span className="flex items-center gap-1.5">
+                    {f.evidence_kind && (
+                      <span
+                        className="text-[11px] px-2 py-0.5 rounded-full font-medium"
+                        style={{
+                          background: f.evidence_kind === "qa_fixture" ? "rgba(239,169,68,0.16)" : f.evidence_kind === "live_model" ? "var(--rad-accent-soft)" : "rgba(127,161,176,0.14)",
+                          color: f.evidence_kind === "qa_fixture" ? "#FBD38D" : f.evidence_kind === "live_model" ? "var(--rad-accent-text)" : "var(--rad-ink-secondary)",
+                        }}
+                      >
+                        {f.evidence_kind === "qa_fixture"
+                          ? "QA FIXTURE — not AI evidence"
+                          : f.evidence_kind === "live_model"
+                            ? `Live model · ${f.provider}`
+                            : f.evidence_kind === "deterministic"
+                              ? "Deterministic"
+                              : "Human"}
+                      </span>
+                    )}
+                    <span className="text-[11px] px-2 py-0.5 rounded-full" style={{ background: "rgba(127,161,176,0.14)", color: "var(--rad-ink-secondary)" }}>
+                      {f.visibility}
+                    </span>
                   </span>
                 </div>
                 {f.activity && (

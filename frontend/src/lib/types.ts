@@ -121,6 +121,8 @@ export interface MemoryCitation {
   provider: string;
   model_metadata: string;
   model_generated: boolean;
+  /** live_model | deterministic | human | qa_fixture (backend app.evidence) */
+  evidence_kind?: string | null;
   uncertainty_note: string | null;
   artifact_url: string | null;
   recording_filename: string | null;
@@ -159,6 +161,7 @@ export interface MemoryIndexStatus {
   indexed_asset_ids: string[];
   indexed_document_count: number;
   ai_observations_count: number;
+  qa_fixture_count?: number;
   deterministic_events_count: number;
   videodb_configured: boolean;
   gemini_configured: boolean;

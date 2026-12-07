@@ -144,6 +144,7 @@ class ToolRegistry:
                         "end_ms": h.end_ms,
                         "excerpt": h.excerpt_text[:200],
                         "model_generated": h.model_generated,
+                        "evidence_kind": h.evidence_kind,
                         "provider": h.provider,
                         "uncertainty_note": h.uncertainty_note,
                     }

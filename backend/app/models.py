@@ -178,6 +178,9 @@ class TemporalObservation(SQLModel, table=True):
 
     provider: str
     model: Optional[str] = Field(default=None)
+    # live_model | deterministic | human | qa_fixture — decided at production
+    # time by app.evidence.classify_provider; never inferred downstream.
+    evidence_kind: Optional[str] = Field(default=None, index=True)
     source_sha256: Optional[str] = Field(default=None)
     prompt_version: str
     processing_version: str
@@ -260,6 +263,9 @@ class MediaObservation(SQLModel, table=True):
 
     # Provenance: "ffmpeg_preprocessor" for deterministic artifacts, or actual AI model name
     provider: str = Field(default="ffmpeg_preprocessor")
+    # Canonical evidence kind (app.evidence) — mirrors carry the producing
+    # observation's kind; deterministic artifacts are classified directly.
+    evidence_kind: Optional[str] = Field(default=None, index=True)
     # Strictly factual description (never fabricated clinical findings)
     summary: str
     metadata_json: Optional[str] = Field(default=None)

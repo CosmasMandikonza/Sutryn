@@ -233,12 +233,16 @@ def test_model_generated_observation_persistence_search_and_case_isolation(clien
     assert len(ai_obs) == 2
     assert all(o["provider"] == "gemini" for o in ai_obs)
 
-    # Confirm Case A memory status is "indexed" with 2 AI observations
+    # PR #30 P0: this run used an injected mock provider with no configured
+    # key — it is honestly classified as QA-fixture evidence, NOT AI output.
+    # The case stays searchable, but never counts as model-generated citations.
     st_a = client.get(f"/api/cases/{case_a['id']}/memory/status").json()
-    assert st_a["state"] == "indexed"
-    assert st_a["ai_observations_count"] == 2
+    assert st_a["state"] == "partial"
+    assert st_a["ai_observations_count"] == 0
+    assert st_a["qa_fixture_count"] == 2
 
-    # Search Case A for "hemostasis" -> exact hit at 8000ms marked model_generated=True
+    # Search Case A for "hemostasis" -> exact hit at 8000ms with explicit
+    # qa_fixture provenance, never marked model_generated
     hit_res = client.post(
         f"/api/cases/{case_a['id']}/memory/search",
         json={"query": "hemostasis closure", "mode": "visual"},
@@ -249,7 +253,8 @@ def test_model_generated_observation_persistence_search_and_case_isolation(clien
     assert hit["source_asset_id"] == asset_a["id"]
     assert hit["start_ms"] == 8000
     assert hit["end_ms"] == 10000
-    assert hit["model_generated"] is True
+    assert hit["evidence_kind"] == "qa_fixture"
+    assert hit["model_generated"] is False
     assert hit["provider"] == "gemini"
     assert "gemini-2.5-flash" in hit["model_metadata"]
     assert hit["uncertainty_note"] is not None

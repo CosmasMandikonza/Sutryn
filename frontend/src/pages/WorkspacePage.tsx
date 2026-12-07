@@ -49,6 +49,7 @@ interface SelectedMoment {
   endMs: number;
   summary: string;
   modelGenerated: boolean;
+  evidenceKind: string | null;
   provider: string;
   uncertaintyNote: string;
   artifactUrl: string | null;
@@ -100,6 +101,16 @@ export function WorkspacePage() {
     interval_start_ms: number | null;
     interval_end_ms: number | null;
     supporting_count: number;
+    evidence_kinds?: string[];
+    qa_fixture_support?: boolean;
+    observation?: {
+      description: string;
+      visibility: string;
+      provider: string;
+      model?: string | null;
+      uncertainty_note?: string | null;
+      evidence_kind?: string | null;
+    } | null;
   } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
@@ -322,6 +333,7 @@ export function WorkspacePage() {
       endMs: hit.end_ms,
       summary: hit.excerpt_text,
       modelGenerated: hit.model_generated,
+      evidenceKind: hit.evidence_kind ?? null,
       provider: hit.provider,
       uncertaintyNote:
         hit.uncertainty_note ??
@@ -895,8 +907,56 @@ export function WorkspacePage() {
                       {contextState.reason}
                     </p>
                     {contextState.supporting_count > 0 && (
-                      <div className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
-                        {contextState.supporting_count} supporting observation{contextState.supporting_count === 1 ? "" : "s"}
+                      <div className="flex flex-col gap-1.5">
+                        <div className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                          {contextState.supporting_count} supporting observation{contextState.supporting_count === 1 ? "" : "s"}
+                        </div>
+                        {contextState.evidence_kinds && contextState.evidence_kinds.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {Array.from(new Set(contextState.evidence_kinds)).map((k) => (
+                              <span
+                                key={k}
+                                className="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                                style={{
+                                  background:
+                                    k === "qa_fixture"
+                                      ? "rgba(239, 169, 68, 0.16)"
+                                      : k === "live_model"
+                                        ? "var(--rad-accent-soft)"
+                                        : "rgba(127, 161, 176, 0.16)",
+                                  color:
+                                    k === "qa_fixture"
+                                      ? "#FBD38D"
+                                      : k === "live_model"
+                                        ? "var(--rad-accent-text)"
+                                        : "var(--rad-ink-secondary)",
+                                }}
+                                title={
+                                  k === "qa_fixture"
+                                    ? "Local test-double output — NOT AI evidence"
+                                    : k === "live_model"
+                                      ? "Produced by a configured live provider call"
+                                      : k === "deterministic"
+                                        ? "Local FFmpeg pixel/audio analysis"
+                                        : "Reviewer-entered"
+                                }
+                              >
+                                {k === "qa_fixture"
+                                  ? "QA FIXTURE — not AI evidence"
+                                  : k === "live_model"
+                                    ? "Live model observation"
+                                    : k === "deterministic"
+                                      ? "Deterministic pixel/audio event"
+                                      : "Human"}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {contextState.observation?.uncertainty_note && (
+                          <div className="text-[11px] leading-relaxed" style={{ color: "var(--rad-ink-muted)" }}>
+                            {contextState.observation.uncertainty_note}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1064,17 +1124,31 @@ export function WorkspacePage() {
                       <span
                         className="text-xs font-medium px-2.5 py-0.5 rounded-full"
                         style={{
-                          background: selectedMoment.modelGenerated
-                            ? "var(--rad-accent-soft)"
-                            : "rgba(127, 161, 176, 0.16)",
-                          color: selectedMoment.modelGenerated
-                            ? "var(--rad-accent-text)"
-                            : "var(--rad-ink-secondary)",
+                          background:
+                            selectedMoment.evidenceKind === "qa_fixture"
+                              ? "rgba(239, 169, 68, 0.16)"
+                              : selectedMoment.evidenceKind === "deterministic"
+                                ? "rgba(127, 161, 176, 0.16)"
+                                : selectedMoment.modelGenerated
+                                  ? "var(--rad-accent-soft)"
+                                  : "rgba(127, 161, 176, 0.16)",
+                          color:
+                            selectedMoment.evidenceKind === "qa_fixture"
+                              ? "#FBD38D"
+                              : selectedMoment.evidenceKind === "deterministic"
+                                ? "var(--rad-ink-secondary)"
+                                : selectedMoment.modelGenerated
+                                  ? "var(--rad-accent-text)"
+                                  : "var(--rad-ink-secondary)",
                         }}
                       >
-                        {selectedMoment.modelGenerated
-                          ? `AI · ${selectedMoment.provider}`
-                          : "Pixel transition"}
+                        {selectedMoment.evidenceKind === "qa_fixture"
+                          ? "QA FIXTURE — not AI evidence"
+                          : selectedMoment.evidenceKind === "deterministic"
+                            ? "Pixel transition"
+                            : selectedMoment.modelGenerated
+                              ? `AI · ${selectedMoment.provider}`
+                              : "Pixel transition"}
                       </span>
                     </div>
 
