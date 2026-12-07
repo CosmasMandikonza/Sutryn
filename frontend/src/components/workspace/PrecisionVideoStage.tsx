@@ -20,6 +20,8 @@ interface PrecisionVideoStageProps {
   title: string;
   durationHintSeconds: number | null;
   seekTarget: { timeSeconds: number; seq: number } | null;
+  /** Seq-based command channel for tool execution (VoiceDock / session tools). */
+  playbackCommand?: { state: "playing" | "paused"; seq: number } | null;
   frameObservations: MediaObservation[];
   sceneObservations: MediaObservation[];
   onSeekMs: (ms: number) => void;
@@ -40,6 +42,7 @@ export function PrecisionVideoStage({
   title,
   durationHintSeconds,
   seekTarget,
+  playbackCommand,
   frameObservations,
   sceneObservations,
   onSeekMs,
@@ -86,6 +89,20 @@ export function PrecisionVideoStage({
     onTimeChange?.(Math.round(clamped * 1000));
     pendingSeekRef.current = null;
   }, [seekTarget, onTimeChange]);
+
+  // Tool-driven playback control (same seq-command idiom as seekTarget)
+  useEffect(() => {
+    if (!playbackCommand) return;
+    const v = videoRef.current;
+    if (!v) return;
+    if (playbackCommand.state === "playing") {
+      v.play().catch(() => {
+        /* surfaced via existing playback telemetry handlers */
+      });
+    } else {
+      v.pause();
+    }
+  }, [playbackCommand]);
 
   const diagnoseMediaError = useCallback(
     async (videoEl: HTMLVideoElement, expectedSrc: string) => {

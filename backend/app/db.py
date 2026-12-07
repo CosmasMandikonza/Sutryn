@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlmodel import Session, SQLModel, create_engine
 
+import app.models  # noqa: F401 — register all app tables in SQLModel.metadata
 import app.models_review  # noqa: F401 — register Sentinel tables
 from app.config import get_settings
 
@@ -24,48 +25,49 @@ def get_engine():
     return _engine
 
 
-_VIDEOASSET_OPTIONAL_COLUMNS: list[tuple[str, str]] = [
-    ("source_attribution", "TEXT"),
-    ("source_license", "TEXT"),
-    ("source_url", "TEXT"),
-    ("source_notes", "TEXT"),
-    ("license_review_status", "TEXT"),
-    ("source_sha256", "TEXT"),
-]
-
-_PROCESSINGJOB_OPTIONAL_COLUMNS: list[tuple[str, str]] = [
-    ("mode", "VARCHAR DEFAULT 'frames'"),
-    ("window_ms", "INTEGER DEFAULT 8000"),
-    ("overlap_ms", "INTEGER DEFAULT 2000"),
-    ("window_sample_fps", "FLOAT DEFAULT 2.0"),
-    ("profile_id", "VARCHAR DEFAULT 'generic_simulation'"),
-    ("profile_version", "VARCHAR DEFAULT '1.0.0'"),
-    ("windows_total", "INTEGER DEFAULT 0"),
-    ("windows_completed", "INTEGER DEFAULT 0"),
-    ("windows_failed", "INTEGER DEFAULT 0"),
-    ("coverage_status", "VARCHAR DEFAULT 'pending'"),
-    ("windows_empty", "INTEGER DEFAULT 0"),
-    ("source_sha256", "TEXT"),
-    ("prompt_version", "TEXT"),
-    ("processing_version", "TEXT"),
-    ("coverage_note", "TEXT"),
-]
+def _default_literal(column) -> str | None:
+    """SQLite-safe DEFAULT literal for a non-nullable column with a constant
+    Python-side default. None when no safe literal can be derived (callables,
+    no default) — such columns cannot be added to a populated table."""
+    arg = getattr(column.default, "arg", None) if column.default is not None else None
+    if arg is None or callable(arg):
+        return None
+    if isinstance(arg, bool):
+        return "1" if arg else "0"
+    if isinstance(arg, (int, float)):
+        return str(arg)
+    if isinstance(arg, str):
+        return "'" + arg.replace("'", "''") + "'"
+    return None
 
 
 def _ensure_sqlite_migrations(engine) -> None:
-    """Safely add additive columns to existing local SQLite databases without data loss."""
+    """
+    Generic additive migration for existing local SQLite databases: add any
+    model column missing from an existing table, driven by SQLModel metadata
+    so new model fields migrate older dev databases automatically.
+
+    Only nullable columns, or non-nullable columns with constant defaults, can
+    be added safely; anything else is left for create_all on fresh databases.
+    Tables that do not exist yet are owned entirely by create_all.
+    """
     if not str(engine.url).startswith("sqlite"):
         return
     with engine.begin() as conn:
-        existing_videoasset = {row[1] for row in conn.execute(text("PRAGMA table_info(videoasset)")).fetchall()}
-        for col_name, col_type in _VIDEOASSET_OPTIONAL_COLUMNS:
-            if col_name not in existing_videoasset:
-                conn.execute(text(f"ALTER TABLE videoasset ADD COLUMN {col_name} {col_type}"))
-        existing_job = {row[1] for row in conn.execute(text("PRAGMA table_info(processingjob)")).fetchall()}
-        if existing_job:
-            for col_name, col_type in _PROCESSINGJOB_OPTIONAL_COLUMNS:
-                if col_name not in existing_job:
-                    conn.execute(text(f"ALTER TABLE processingjob ADD COLUMN {col_name} {col_type}"))
+        for table_name, table in SQLModel.metadata.tables.items():
+            existing = {row[1] for row in conn.execute(text(f'PRAGMA table_info("{table_name}")')).fetchall()}
+            if not existing:
+                continue
+            for column in table.columns:
+                if column.name in existing:
+                    continue
+                stmt = f'ALTER TABLE "{table_name}" ADD COLUMN "{column.name}" {column.type.compile(dialect=engine.dialect)}'
+                if not column.nullable:
+                    literal = _default_literal(column)
+                    if literal is None:
+                        continue  # cannot add safely — never risk data loss
+                    stmt += f" DEFAULT {literal}"
+                conn.execute(text(stmt))
 
 
 def create_db_and_tables() -> None:

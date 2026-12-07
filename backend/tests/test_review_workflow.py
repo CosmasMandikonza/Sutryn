@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+"""
+Workstream C/D frontend-support regression tests — Issue #12 contract §6.
+
+Covers the three API surfaces the completed user-facing experience depends on:
+  - Simulation Briefing (GET/PUT, free-text-safe JSON migration)
+  - Session tool dispatch (allowlist, replay rejection, consequential capture
+    confirmation semantics)
+  - Deterministic session report draft (findings / captures / decisions,
+    honest empty states)
+
+TRUTHFULNESS BOUNDARY: the temporal provider is an injected mock client
+factory — these tests are NOT proof of live Gemini API calls.
+"""
+
+import io
+import json
+import uuid
+from types import SimpleNamespace
+from uuid import UUID
+
+from sqlmodel import Session
+
+from app.models import ProcessingJob
+from app.services.context_pipeline import run_temporal_pipeline
+from app.services.providers import GeminiMultimodalProvider
+from tests.conftest import read_video_proc_laparoscopic
+
+ALLOWED_TOOLS = sorted(
+    {
+        "search_evidence",
+        "open_citation",
+        "set_playback",
+        "seek_source",
+        "open_reference_anatomy",
+        "focus_structure",
+        "capture_source_frame",
+        "get_context",
+        "get_session_report",
+    }
+)
+
+
+def _create_case(client, title: str):
+    return client.post("/api/cases", json={"title": title}).json()
+
+
+def _upload(client, case_id: str, filename: str, data: bytes):
+    return client.post(
+        f"/api/cases/{case_id}/assets",
+        files={"file": (filename, io.BytesIO(data), "video/mp4")},
+    ).json()["asset"]
+
+
+def _dispatch(client, case_id: str, tool: str, request_id: str, **extra):
+    payload = {"tool_name": tool, "session_id": "test-session", "request_id": request_id}
+    payload.update(extra)
+    return client.post(f"/api/cases/{case_id}/session/tools/dispatch", json=payload)
+
+
+# ---------------------------------------------------------------------------
+# 1. Simulation Briefing: defaults, round-trip, non-destructive JSON migration
+# ---------------------------------------------------------------------------
+
+
+def test_briefing_defaults_and_put_roundtrip(client):
+    case = _create_case(client, "Briefing Roundtrip")
+
+    resp = client.get(f"/api/cases/{case['id']}/briefing")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "simulation_only"
+    assert data["simulation_objectives"] == "Not provided"
+    assert data["equipment_notes"] == "Not provided"
+    assert data["title"] == "Briefing Roundtrip"
+
+    resp = client.put(
+        f"/api/cases/{case['id']}/briefing",
+        json={"simulation_objectives": "Complete 10 peg transfers", "equipment_notes": "Lap trainer, 0deg scope"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["simulation_objectives"] == "Complete 10 peg transfers"
+    assert data["equipment_notes"] == "Lap trainer, 0deg scope"
+
+    # Second GET confirms persistence
+    resp = client.get(f"/api/cases/{case['id']}/briefing")
+    assert resp.json()["simulation_objectives"] == "Complete 10 peg transfers"
+
+
+def test_briefing_put_preserves_unrelated_description_keys(client):
+    """PUT must not destroy unrelated keys already stored in the description JSON."""
+    case = _create_case(client, "Briefing Migration")
+    # Seed description JSON with an unrelated key via the generic case PATCH API
+    resp = client.patch(
+        f"/api/cases/{case['id']}",
+        json={"title": "Briefing Migration", "description": json.dumps({"operator_initials": "TS"})},
+    )
+    assert resp.status_code == 200
+
+    resp = client.put(
+        f"/api/cases/{case['id']}/briefing",
+        json={"simulation_objectives": "Suture practice"},
+    )
+    assert resp.status_code == 200
+
+    resp = client.get(f"/api/cases/{case['id']}/briefing")
+    data = resp.json()
+    assert data["simulation_objectives"] == "Suture practice"
+    stored = json.loads(data["description"])
+    assert stored["operator_initials"] == "TS"
+
+    # Free-text (non-JSON) descriptions must not crash the endpoints
+    case2 = _create_case(client, "Free Text Case")
+    client.patch(f"/api/cases/{case2['id']}", json={"title": "Free Text Case", "description": "plain sentence"})
+    resp = client.get(f"/api/cases/{case2['id']}/briefing")
+    assert resp.status_code == 200
+    resp = client.put(f"/api/cases/{case2['id']}/briefing", json={"equipment_notes": "box trainer"})
+    assert resp.status_code == 200
+    assert resp.json()["equipment_notes"] == "box trainer"
+
+
+# ---------------------------------------------------------------------------
+# 2. Session tool dispatch: allowlist, replay, honesty, consequential capture
+# ---------------------------------------------------------------------------
+
+
+def test_session_tools_allowlist_listing(client):
+    case = _create_case(client, "Tools Listing")
+    resp = client.get(f"/api/cases/{case['id']}/session/tools")
+    assert resp.status_code == 200
+    assert resp.json() == ALLOWED_TOOLS
+
+
+def test_tool_dispatch_playback_and_replay_rejection(client):
+    case = _create_case(client, "Tools Replay")
+    rid = str(uuid.uuid4())
+
+    resp = _dispatch(client, case["id"], "set_playback", rid, params={"state": "playing"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["client_action"] == {"action": "set_playback", "state": "playing"}
+
+    # Replayed request_id is rejected — idempotency ledger is server-side
+    resp = _dispatch(client, case["id"], "set_playback", rid, params={"state": "playing"})
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "REPLAYED_REQUEST_ID"
+
+
+def test_tool_dispatch_unknown_tool_rejected(client):
+    case = _create_case(client, "Tools Unknown")
+    resp = _dispatch(client, case["id"], "delete_everything", str(uuid.uuid4()))
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "UNKNOWN_TOOL"
+
+
+def test_tool_dispatch_invalid_playback_state_fails_honestly(client):
+    case = _create_case(client, "Tools Invalid State")
+    resp = _dispatch(client, case["id"], "set_playback", str(uuid.uuid4()), params={"state": "rewind"})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "failed"
+
+
+def test_capture_tool_requires_frontend_confirmation_and_persists_nothing(client):
+    """capture_source_frame must NOT persist anything — it only returns an
+    ack-required client action; persistence happens via the capture endpoint
+    after explicit frontend confirmation."""
+    case = _create_case(client, "Tools Capture Confirm")
+    asset = _upload(client, case["id"], "clip.mp4", read_video_proc_laparoscopic())
+
+    resp = _dispatch(
+        client, case["id"], "capture_source_frame", str(uuid.uuid4()),
+        asset_id=asset["id"], params={"at_ms": 1000},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["client_action"]["action"] == "capture_source_frame"
+
+    # Nothing persisted until the frontend confirms through the capture API
+    listing = client.get(f"/api/cases/{case['id']}/captures").json()
+    assert listing == []
+
+
+def test_get_context_without_temporal_job_reports_unavailable(client):
+    case = _create_case(client, "Tools No Context")
+    asset = _upload(client, case["id"], "clip.mp4", read_video_proc_laparoscopic())
+    resp = _dispatch(
+        client, case["id"], "get_context", str(uuid.uuid4()),
+        asset_id=asset["id"], params={"asset_id": asset["id"], "at_ms": 2000},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "unavailable"
+
+
+def test_seek_source_unknown_asset_reports_not_found(client):
+    case = _create_case(client, "Tools Seek Unknown")
+    resp = _dispatch(
+        client, case["id"], "seek_source", str(uuid.uuid4()),
+        params={"asset_id": str(uuid.uuid4()), "at_ms": 1500},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# 3. Session report draft: honest empty state, populated from real records
+# ---------------------------------------------------------------------------
+
+
+def test_report_draft_empty_case_honest_shape(client):
+    case = _create_case(client, "Report Empty")
+    resp = client.get(f"/api/cases/{case['id']}/reports/draft")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "simulation_review_draft"
+    assert data["findings"] == []
+    assert data["captures"] == []
+    assert data["review_decisions"] == []
+    assert data["checkpoints"] == []
+    assert "not clinical findings" in data["disclaimer"]
+    assert data["case_title"] == "Report Empty"
+    assert "generated_at" in data
+
+
+class _MockWindowModels:
+    """Same mocked-SDK contract as temporal tests: one instance across calls."""
+
+    def __init__(self, responses_by_call: list[str]):
+        self.responses_by_call = responses_by_call
+        self._call_idx = 0
+
+    def generate_content(self, *, model: str, contents: list, config=None):
+        response = self.responses_by_call[self._call_idx]
+        self._call_idx += 1
+        return SimpleNamespace(text=response)
+
+
+def _window_response(observations: list[dict]) -> str:
+    return json.dumps({"observations": observations})
+
+
+def test_report_draft_populated_from_real_capture_and_temporal_finding(client):
+    case = _create_case(client, "Report Populated")
+    asset = _upload(client, case["id"], "clip.mp4", read_video_proc_laparoscopic())
+
+    # Real source capture through the review API
+    resp = client.post(
+        f"/api/cases/{case['id']}/captures",
+        json={"asset_id": asset["id"], "at_ms": 1500, "note": "regression capture"},
+    )
+    assert resp.status_code == 201
+
+    # Real temporal finding through the pipeline (mocked provider contract)
+    from app.db import get_session
+
+    session_gen = client.app.dependency_overrides[get_session]()
+    req_session: Session = next(session_gen)
+    bind = req_session.get_bind()
+
+    responses = [
+        _window_response(
+            [
+                {
+                    "relative_start_ms": 0,
+                    "relative_end_ms": 3000,
+                    "description": "Synthetic training slate visible with text overlay.",
+                    "visible_instruments": [],
+                    "visible_actions": [],
+                    "visibility": "visible",
+                    "uncertainty_note": "Test content label, not clinical finding.",
+                    "activity_candidate": "object_manipulation",
+                }
+            ]
+        ),
+        _window_response([]),
+    ]
+    provider = GeminiMultimodalProvider(
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+        client_factory=lambda _k: SimpleNamespace(models=_MockWindowModels(responses)),
+    )
+    job = ProcessingJob(
+        case_id=UUID(case["id"]),
+        asset_id=UUID(asset["id"]),
+        mode="temporal",
+        profile_id="generic_simulation",
+        sampling_fps=0.5,
+        max_frames=10,
+    )
+    req_session.add(job)
+    req_session.commit()
+    req_session.refresh(job)
+    run_temporal_pipeline(job.id, lambda: Session(bind), provider=provider)
+
+    resp = client.get(f"/api/cases/{case['id']}/reports/draft")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert len(data["captures"]) == 1
+    capture = data["captures"][0]
+    assert capture["at_ms"] == 1500
+    assert capture["note"] == "regression capture"
+    assert capture["image_url"].startswith("/media/")
+
+    assert len(data["findings"]) >= 1
+    finding = data["findings"][0]
+    assert finding["recording"] == "clip.mp4"
+    assert finding["activity"] == "object_manipulation"
+    assert finding["visibility"] == "visible"
+    assert finding["asset_id"] == asset["id"]
+
+    asset_hash = data["source_hashes"].get(asset["id"])
+    assert asset_hash and len(asset_hash) == 64

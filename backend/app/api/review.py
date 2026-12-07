@@ -19,7 +19,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import get_session
-from app.models import ProcessingJob, TemporalObservation, VideoAsset
+from app.models import Case, ProcessingJob, TemporalObservation, VideoAsset
 from app.models_review import (
     CheckpointDefinition,
     CheckpointInstance,

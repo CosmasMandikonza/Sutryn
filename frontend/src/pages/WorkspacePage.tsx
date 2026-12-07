@@ -15,11 +15,16 @@ import {
   ShieldCheck,
   Clock,
   CheckCircle2,
+  ClipboardList,
+  FileText,
   Upload,
   X,
 } from "lucide-react";
 import { HaloSegmented } from "../components/ui/halo-segmented";
 import { AnatomyStage } from "../components/workspace/AnatomyStage";
+import { BriefingDrawer } from "../components/workspace/BriefingDrawer";
+import { ReportDrawer } from "../components/workspace/ReportDrawer";
+import { VoiceDock } from "../components/workspace/VoiceDock";
 import { ReviewCheckpoints } from "../components/workspace/ReviewCheckpoints";
 import {
   PrecisionVideoStage,
@@ -104,6 +109,9 @@ export function WorkspacePage() {
   const [playback, setPlayback] = useState<PlaybackTelemetry>({ status: "loading", error: null });
   // Null = auto (expanded normally, auto-collapsed when search results are active)
   const [filmstripManualOpen, setFilmstripManualOpen] = useState<boolean | null>(null);
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [playbackCommand, setPlaybackCommand] = useState<{ state: "playing" | "paused"; seq: number } | null>(null);
 
   const handlePlaybackChange = useCallback((next: PlaybackTelemetry) => {
     setPlayback(next);
@@ -195,6 +203,37 @@ export function WorkspacePage() {
       setCapturing(false);
     }
   }, [caseId, ws.activeAsset, playheadMs]);
+
+  // Executes client actions returned by the allowlisted tool registry (VoiceDock).
+  // Seek/select reuses the citation plumbing; playback uses the seq command channel.
+  const handleToolClientAction = useCallback(
+    (action: { action: string } & Record<string, unknown>) => {
+      switch (action.action) {
+        case "set_playback": {
+          const state = action.state === "playing" ? "playing" : "paused";
+          setPlaybackCommand((prev) => ({ state, seq: (prev?.seq ?? 0) + 1 }));
+          break;
+        }
+        case "seek":
+        case "seek_and_select": {
+          const targetAsset = typeof action.asset_id === "string" ? action.asset_id : ws.activeAsset?.id;
+          const atMs = typeof action.at_ms === "number" ? action.at_ms : typeof action.start_ms === "number" ? action.start_ms : undefined;
+          if (targetAsset && atMs !== undefined) ws.selectCitation(targetAsset, atMs);
+          break;
+        }
+        case "open_anatomy":
+        case "focus_structure":
+          setActiveTab("anatomy");
+          break;
+        case "capture_source_frame":
+          void handleCaptureFrame();
+          break;
+        default:
+          break;
+      }
+    },
+    [ws.selectCitation, ws.activeAsset?.id, handleCaptureFrame],
+  );
 
   if (ws.loadState === "loading") {
     return (
@@ -364,6 +403,26 @@ export function WorkspacePage() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setBriefingOpen(true)}
+            aria-haspopup="dialog"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+            style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary)" }}
+          >
+            <ClipboardList size={13} style={{ color: "var(--rad-accent-text)" }} />
+            <span className="hidden sm:inline">Briefing</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            aria-haspopup="dialog"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+            style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary)" }}
+          >
+            <FileText size={13} style={{ color: "var(--rad-accent-text)" }} />
+            <span className="hidden sm:inline">Report</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setDiagnosticsOpen((v) => !v)}
             aria-expanded={diagnosticsOpen}
             aria-controls="workspace-diagnostics-bar"
@@ -397,6 +456,17 @@ export function WorkspacePage() {
           </span>
         </div>
       </header>
+
+      {/* VoiceDock — typed tool execution against the allowlisted registry (Issue #11).
+          The Gemini voice adapter is offline in this environment; typed commands hit
+          the identical server tool path. */}
+      <VoiceDock
+        caseId={caseId ?? ""}
+        assetId={ws.activeAsset?.id ?? null}
+        playheadMs={playheadMs}
+        onClientAction={handleToolClientAction}
+        onOpenReport={() => setReportOpen(true)}
+      />
 
       {/* Expandable Technical Diagnostics Disclosure (hidden by default — zero debug clutter) */}
       {diagnosticsOpen && (
@@ -492,6 +562,7 @@ export function WorkspacePage() {
                   title={ws.activeAsset.original_filename}
                   durationHintSeconds={ws.activeAsset.duration_seconds}
                   seekTarget={ws.seekTarget}
+                  playbackCommand={playbackCommand}
                   frameObservations={ws.frameObservations}
                   sceneObservations={ws.sceneObservations}
                   onSeekMs={ws.seekToMs}
@@ -1514,6 +1585,15 @@ export function WorkspacePage() {
           </div>
         </aside>
       </div>
+
+      {/* Briefing + Report drawers (Issue #12) */}
+      <BriefingDrawer caseId={caseId ?? ""} open={briefingOpen} onClose={() => setBriefingOpen(false)} />
+      <ReportDrawer
+        caseId={caseId ?? ""}
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        onSelectCitation={ws.selectCitation}
+      />
     </div>
   );
 }
