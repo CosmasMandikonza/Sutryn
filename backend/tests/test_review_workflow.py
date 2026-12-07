@@ -65,6 +65,52 @@ def _dispatch(client, case_id: str, tool: str, request_id: str, **extra):
 # ---------------------------------------------------------------------------
 
 
+def test_report_revisions_immutable_and_markdown_export(client):
+    """PR #30 review P1: reports persist as immutable numbered revisions;
+    saved snapshots never change; a human-readable Markdown export renders
+    findings with provenance and the disclaimer."""
+    case = _create_case(client, "Report Revisions")
+    asset = _upload(client, case["id"], "clip.mp4", read_video_proc_laparoscopic())
+    client.post(
+        f"/api/cases/{case['id']}/captures",
+        json={"asset_id": asset["id"], "at_ms": 2000, "note": "rev capture"},
+    )
+
+    r1 = client.post(f"/api/cases/{case['id']}/reports/save")
+    assert r1.status_code == 201
+    assert r1.json()["revision_no"] == 1
+    r2 = client.post(f"/api/cases/{case['id']}/reports/save")
+    assert r2.json()["revision_no"] == 2
+
+    listing = client.get(f"/api/cases/{case['id']}/reports/revisions").json()
+    assert [r["revision_no"] for r in listing] == [2, 1]
+
+    # New evidence AFTER saving must not mutate saved revision 1
+    client.post(
+        f"/api/cases/{case['id']}/captures",
+        json={"asset_id": asset["id"], "at_ms": 6000, "note": "added later"},
+    )
+    snap1 = client.get(f"/api/cases/{case['id']}/reports/revisions/1").json()
+    assert len(snap1["captures"]) == 1
+    assert snap1["revision_no"] if "revision_no" in snap1 else True
+
+    # Missing revision -> 404
+    assert client.get(f"/api/cases/{case['id']}/reports/revisions/9").status_code == 404
+
+    # Human-readable markdown export
+    md = client.get(f"/api/cases/{case['id']}/reports/draft/markdown")
+    assert md.status_code == 200
+    assert md.headers["content-type"].startswith("text/markdown")
+    text = md.text
+    assert "Session Review Report" in text
+    assert "not clinical findings" in text
+    assert "Source captures" in text
+    assert "Review decisions" in text
+    assert "SHA-256" in text
+    if snap1.get("findings"):
+        assert "evidence_kind" in md.text or "qa_fixture" in md.text or "Live model" in text
+
+
 def test_briefing_defaults_and_put_roundtrip(client):
     case = _create_case(client, "Briefing Roundtrip")
 

@@ -24,6 +24,7 @@ from app.models_review import (
     CheckpointDefinition,
     CheckpointInstance,
     ReviewDecision,
+    SessionReportRevision,
     SourceCapture,
 )
 from app.evidence import EVIDENCE_LIVE_MODEL, EVIDENCE_QA_FIXTURE, classify_provider
@@ -610,3 +611,152 @@ def get_session_report_draft(case_id: UUID, session: Session = Depends(get_sessi
         ),
         "disclaimer": "Simulation review draft — observations are model-generated or deterministic pixel events; not clinical findings.",
     }
+
+
+def _render_markdown_report(report: dict) -> str:
+    """Human-readable educational report. Honest by construction: every
+    finding carries its provenance kind; QA fixtures are labelled inline."""
+    lines: list[str] = []
+    lines.append(f"# Session Review Report — {report.get('case_title', 'Case')}")
+    lines.append("")
+    lines.append(f"- Status: `{report.get('status')}`")
+    lines.append(f"- Generated: {report.get('generated_at')}")
+    lines.append(f"- Case ID: `{report.get('case_id')}`")
+    lines.append("")
+    lines.append(f"> {report.get('disclaimer')}")
+    if report.get("qa_fixture_present"):
+        lines.append("")
+        lines.append("> **QA fixtures present:** findings marked `qa_fixture` were produced by a local test double, not a live model call. They are never counted as AI evidence.")
+    lines.append("")
+    lines.append("## Temporal findings")
+    findings = report.get("findings", [])
+    if not findings:
+        lines.append("_No temporal observations recorded yet._")
+    for f_ in findings:
+        span = f"{f_['start_ms'] / 1000:.1f}s - {f_['end_ms'] / 1000:.1f}s"
+        kind = f_.get("evidence_kind", "unknown")
+        lines.append("")
+        lines.append(f"### {span} — {f_.get('activity') or 'activity not stated'} (`{kind}`)")
+        lines.append(f"- Recording: {f_.get('recording')} (asset `{f_.get('asset_id')[:8]}…`)")
+        lines.append(f"- Visibility: {f_.get('visibility')}")
+        lines.append(f"- Observation: {f_.get('description')}")
+        if f_.get("uncertainty_note"):
+            lines.append(f"- Uncertainty: {f_['uncertainty_note']}")
+        lines.append(f"- Provider: {f_.get('provider')} / model {f_.get('model')}")
+        lines.append(f"- Observation ID: `{f_.get('observation_id')}`")
+    lines.append("")
+    lines.append("## Source captures")
+    captures = report.get("captures", [])
+    if not captures:
+        lines.append("_No captures taken during review._")
+    for cap in captures:
+        note = f" — {cap['note']}" if cap.get("note") else ""
+        lines.append(f"- {cap['at_ms'] / 1000:.1f}s on asset `{cap['asset_id'][:8]}…`{note} ({cap['image_url']})")
+    lines.append("")
+    lines.append("## Review decisions")
+    decisions = report.get("review_decisions", [])
+    if not decisions:
+        lines.append("_No checkpoint decisions recorded._")
+    for d in decisions:
+        note = f" — {d['note']}" if d.get("note") else ""
+        lines.append(f"- Checkpoint `{d['checkpoint_id'][:8]}…`: **{d['decision']}** (rev {d['revision']}){note}")
+    lines.append("")
+    lines.append("## Checkpoints")
+    cps = report.get("checkpoints", [])
+    if not cps:
+        lines.append("_No checkpoints defined._")
+    for cp in cps:
+        lines.append(f"- `{cp['id'][:8]}…` at {cp['start_ms'] / 1000:.1f}s: {cp['status']}")
+    lines.append("")
+    lines.append("## Source integrity (SHA-256)")
+    for aid, sha in report.get("source_hashes", {}).items():
+        lines.append(f"- Asset `{aid[:8]}…`: `{sha}`")
+    if report.get("provenance_note"):
+        lines.append("")
+        lines.append(f"_{report['provenance_note']}_")
+    lines.append("")
+    return "\n".join(lines)
+
+
+@router.get("/reports/draft/markdown")
+def get_session_report_markdown(case_id: UUID, session: Session = Depends(get_session)):
+    """Human-readable educational report (Markdown). Same deterministic
+    payload as the JSON draft, rendered for people."""
+    _require_case(case_id, session)
+    report = get_session_report_draft(case_id, session)
+    from fastapi import Response
+
+    return Response(
+        content=_render_markdown_report(report),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'inline; filename="sutryn-report-{case_id}.md"'},
+    )
+
+
+class SaveReportRequest(BaseModel):
+    actor: str = Field(default="local_reviewer", max_length=64)
+
+
+@router.post("/reports/save", response_model=dict, status_code=201)
+def save_session_report_revision(
+    case_id: UUID,
+    payload: SaveReportRequest | None = None,
+    session: Session = Depends(get_session),
+):
+    """Persist an IMMUTABLE revision of the current report draft. Later
+    evidence or decisions produce NEW revisions; saved ones never change."""
+    _require_case(case_id, session)
+    snapshot = get_session_report_draft(case_id, session)
+    latest = session.exec(
+        select(SessionReportRevision)
+        .where(SessionReportRevision.case_id == case_id)
+        .order_by(SessionReportRevision.revision_no.desc())
+    ).first()
+    revision_no = (latest.revision_no if latest else 0) + 1
+    actor = payload.actor if payload and payload.actor else "local_reviewer"
+    rev = SessionReportRevision(
+        case_id=case_id,
+        revision_no=revision_no,
+        snapshot_json=json.dumps(snapshot, default=str),
+        actor=actor,
+    )
+    session.add(rev)
+    session.commit()
+    session.refresh(rev)
+    return {
+        "id": str(rev.id),
+        "revision_no": revision_no,
+        "created_at": rev.created_at.isoformat(),
+        "actor": actor,
+    }
+
+
+@router.get("/reports/revisions", response_model=List[dict])
+def list_report_revisions(case_id: UUID, session: Session = Depends(get_session)):
+    _require_case(case_id, session)
+    rows = session.exec(
+        select(SessionReportRevision)
+        .where(SessionReportRevision.case_id == case_id)
+        .order_by(SessionReportRevision.revision_no.desc())
+    ).all()
+    return [
+        {
+            "id": str(r.id),
+            "revision_no": r.revision_no,
+            "actor": r.actor,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.get("/reports/revisions/{revision_no}", response_model=dict)
+def get_report_revision(case_id: UUID, revision_no: int, session: Session = Depends(get_session)):
+    _require_case(case_id, session)
+    rev = session.exec(
+        select(SessionReportRevision)
+        .where(SessionReportRevision.case_id == case_id, SessionReportRevision.revision_no == revision_no)
+    ).first()
+    if not rev:
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Revision {revision_no} not found"})
+    return json.loads(rev.snapshot_json)

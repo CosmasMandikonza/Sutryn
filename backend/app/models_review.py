@@ -104,3 +104,20 @@ class ToolRequestLedger(SQLModel, table=True):
     outcome_json: Optional[str] = Field(default=None)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
+
+class SessionReportRevision(SQLModel, table=True):
+    """
+    Immutable saved snapshot of a session report draft (PR #30 review P1).
+
+    Each save freezes the FULL draft payload (findings with provenance,
+    captures, decisions, checkpoints, hashes, disclaimer) under a monotonic
+    per-case revision_no. Saved revisions are never mutated; later edits or
+    new evidence produce NEW revisions.
+    """
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    revision_no: int = Field(index=True)
+    snapshot_json: str
+    actor: str = "local_reviewer"
+    created_at: datetime = Field(default_factory=_now)

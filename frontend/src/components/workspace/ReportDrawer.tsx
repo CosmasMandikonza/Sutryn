@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Download, FileText, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Download, FileText, History, Loader2, Save } from "lucide-react";
 import { DrawerShell } from "./DrawerShell";
 
 interface ReportFinding {
@@ -59,6 +59,17 @@ export function ReportDrawer({
   const [report, setReport] = useState<ReportDraft | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [revisions, setRevisions] = useState<{ id: string; revision_no: number; actor: string; created_at: string }[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
+
+  const loadRevisions = useCallback(() => {
+    if (!caseId) return;
+    fetch(`/api/cases/${caseId}/reports/revisions`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((rows) => setRevisions(rows))
+      .catch(() => setRevisions([]));
+  }, [caseId]);
 
   useEffect(() => {
     if (!open || !caseId) return;
@@ -79,10 +90,11 @@ export function ReportDrawer({
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
+    loadRevisions();
     return () => {
       cancelled = true;
     };
-  }, [caseId, open]);
+  }, [caseId, open, loadRevisions]);
 
   function handleExport() {
     if (!report) return;
@@ -91,6 +103,54 @@ export function ReportDrawer({
     const a = document.createElement("a");
     a.href = url;
     a.download = `sutryn-session-report-${report.case_id}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleSaveRevision() {
+    if (!caseId || saving) return;
+    setSaving(true);
+    setSaveMsg(null);
+    try {
+      const res = await fetch(`/api/cases/${caseId}/reports/save`, { method: "POST" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setSaveMsg(`Saved immutable revision #${data.revision_no}.`);
+      loadRevisions();
+    } catch (e) {
+      setSaveMsg((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleMarkdownExport() {
+    if (!caseId) return;
+    const res = await fetch(`/api/cases/${caseId}/reports/draft/markdown`);
+    if (!res.ok) return;
+    const text = await res.text();
+    const blob = new Blob([text], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sutryn-session-report-${caseId}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleRevisionExport(revNo: number) {
+    const res = await fetch(`/api/cases/${caseId}/reports/revisions/${revNo}`);
+    if (!res.ok) return;
+    const snapshot = await res.json();
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sutryn-session-report-${caseId}-rev${revNo}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -152,16 +212,70 @@ export function ReportDrawer({
             </p>
           )}
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSaveRevision}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-colors hover:bg-[#164B5A] disabled:opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "var(--rad-accent, #2A7A8F)", color: "#E7F0F4", border: "1px solid var(--rad-border-strong, #2A4A58)" }}
+            >
+              {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+              Save revision
+            </button>
             <button
               type="button"
               onClick={handleExport}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-colors hover:bg-[#164B5A] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-              style={{ background: "var(--rad-accent, #2A7A8F)", color: "#E7F0F4", border: "1px solid var(--rad-border-strong, #2A4A58)" }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "transparent", color: "var(--rad-ink-secondary)", border: "1px solid var(--rad-border)" }}
             >
-              <Download size={13} /> Export JSON
+              <Download size={12} /> Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleMarkdownExport}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "transparent", color: "var(--rad-ink-secondary)", border: "1px solid var(--rad-border)" }}
+            >
+              <Download size={12} /> Export report (.md)
             </button>
           </div>
+          {saveMsg && (
+            <p className="m-0 text-xs" style={{ color: "#6EE7B7" }} role="status">
+              {saveMsg}
+            </p>
+          )}
+
+          {revisions.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-1.5">
+                <History size={12} style={{ color: "var(--rad-ink-muted)" }} />
+                <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--rad-ink-muted)" }}>
+                  Saved revisions (immutable)
+                </span>
+              </div>
+              {revisions.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex items-center justify-between gap-2 rounded-lg px-3 py-2"
+                  style={{ background: "var(--rad-surface-elevated)", border: "1px solid var(--rad-border)" }}
+                >
+                  <span className="text-xs" style={{ color: "var(--rad-ink)" }}>
+                    <span style={{ fontFamily: "var(--font-mono)", color: "var(--rad-accent-text)" }}>#{r.revision_no}</span>{" "}
+                    saved {new Date(r.created_at).toLocaleString()} · {r.actor}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRevisionExport(r.revision_no)}
+                    className="text-[11px] px-2 py-0.5 rounded-md cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                    style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-accent-text)" }}
+                  >
+                    Export
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Findings */}
           <div className="flex flex-col gap-2">
