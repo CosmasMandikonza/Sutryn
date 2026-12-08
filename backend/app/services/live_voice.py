@@ -153,9 +153,32 @@ class LiveVoiceSession:
         await self._send_live_audio(data)
 
     async def _send_live_audio(self, data: bytes) -> None:
-        from google.genai import types as genai_types
+        # Official documented realtime audio input method. Fakes in tests may
+        # only implement send(); the capability is probed at call time.
+        send_realtime = getattr(self._session, "send_realtime_input", None)
+        if send_realtime is not None:
+            from google.genai import types as genai_types
 
-        await self._session.send(input=genai_types.Blob(data=data, mime_type="audio/pcm;rate=16000"))
+            await send_realtime(audio=genai_types.Blob(data=data, mime_type="audio/pcm;rate=16000"))
+        else:
+            from google.genai import types as genai_types
+
+            await self._session.send(input=genai_types.Blob(data=data, mime_type="audio/pcm;rate=16000"))
+
+    async def end_audio_stream(self) -> None:
+        """Push-to-talk released: signal end-of-audio per the documented VAD
+        configuration so the model finalizes the turn."""
+        if self._session is None:
+            return
+        send_realtime = getattr(self._session, "send_realtime_input", None)
+        if send_realtime is None:
+            return
+        try:
+            await send_realtime(audio_stream_end=True)
+        except TypeError:
+            # SDK versions without the audio_stream_end parameter: nothing to
+            # signal — VAD handles turn end from silence.
+            pass
 
     async def cancel_turn(self) -> None:
         """Interrupt the current model turn (barge-in / push-to-talk cancel)."""
@@ -171,9 +194,14 @@ class LiveVoiceSession:
     # -- model -> browser ---------------------------------------------------
 
     async def _receive_loop(self) -> None:
+        # Official SDK/cookbook pattern (Get_started_LiveAPI.py): receive()
+        # ends when a TURN completes — wrap it in an outer loop so second and
+        # subsequent conversational turns keep flowing.
         try:
-            async for message in self._session.receive():
-                await self._handle_server_message(message)
+            while True:
+                async for message in self._session.receive():
+                    await self._handle_server_message(message)
+                # turn ended — keep listening for the next user turn
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -219,6 +247,16 @@ class LiveVoiceSession:
             # across the browser-ACK wait (bounded queues / no lock pinning).
             try:
                 with self._db_session_factory() as db:
+                    from app.services.tool_ledger import record_dispatch
+
+                    record_dispatch(
+                        db,
+                        case_id=self.case_id,
+                        request_id=request_id,
+                        session_id=self.session_id,
+                        tool_name=name,
+                        params=args,
+                    )
                     registry = ToolRegistry(case_id=self.case_id, session_id=self.session_id)
                     result = registry.execute(
                         ToolRequest(
@@ -308,6 +346,20 @@ class LiveVoiceSession:
             self._pending_acks.pop(request_id, None)
 
     def resolve_ack(self, request_id: str, outcome: dict) -> bool:
+        """Record the verified outcome in the durable ledger AND release the
+        waiting tool handler. Voice actions live in the same audit trail as
+        typed ones."""
+        with self._db_session_factory() as db:
+            from app.services.tool_ledger import record_ack
+
+            record_ack(
+                db,
+                case_id=self.case_id,
+                request_id=request_id,
+                outcome="applied" if outcome.get("ok") else "failed",
+                actual=outcome.get("actual") or {},
+                error_message=outcome.get("error"),
+            )
         future = self._pending_acks.get(request_id)
         if future is None or future.done():
             return False

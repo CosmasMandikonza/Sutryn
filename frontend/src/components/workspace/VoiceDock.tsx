@@ -356,11 +356,29 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
       } else if (msg.type === "transcript") {
         pushEntry({ command: "", tool: null, status: null, message: String(msg.text), kind: "info" });
       } else if (msg.type === "tool_ack_required") {
-        // The model called a tool with a client effect. Route it through the
-        // SAME verified application path as typed commands, then send the
-        // actual outcome back so the model is told only real results.
+        // The model called a tool with a client effect.
         const requestId = String(msg.request_id);
         const action = (msg.client_action ?? {}) as { action: string } & Record<string, unknown>;
+        if (action.action === "capture_source_frame") {
+          // Consequential: identical to the typed flow — freeze the CURRENT
+          // source identity at request time and require an explicit human
+          // confirmation. Nothing persists, and no ACK is sent, until the
+          // user decides. Model-supplied asset/time hints are ignored.
+          pushEntry({
+            command: "",
+            tool: "capture_source_frame",
+            status: "ok",
+            message: "Voice requested a capture — awaiting explicit confirmation.",
+            kind: "dispatch",
+            requestId,
+            frozenAssetId: assetId,
+            frozenAtMs: Math.round(playheadMs),
+            pendingCapture: true,
+          });
+          return;
+        }
+        // Non-consequential effects apply through the same verified path as
+        // typed commands; the actual outcome becomes the ACK.
         void (async () => {
           const result = await onClientAction(action);
           if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -485,8 +503,10 @@ registerProcessor("pcm16-tap", PCM16Tap);`;
 
   function stopTalking(cancel: boolean) {
     if (!talking) return;
-    if (cancel && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "cancel" }));
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      // Documented end-of-audio signaling (VAD configuration) on release
+      wsRef.current.send(JSON.stringify({ type: "audio_end" }));
+      if (cancel) wsRef.current.send(JSON.stringify({ type: "cancel" }));
     }
     if (processorRef.current) {
       try {
@@ -601,12 +621,17 @@ registerProcessor("pcm16-tap", PCM16Tap);`;
           aria-live="polite"
         >
           {log.length === 0 && (
-            <p className="m-0 text-xs" style={{ color: "var(--rad-ink-muted)" }}>
-              Every executed tool call and its real server status appears here. An action is only marked
-              APPLIED after the workspace verifies the actual effect (player position, playback state,
-              geometry selection, persisted capture). Commands run against the same allowlisted tool
-              registry the voice adapter would use — nothing is simulated client-side.
-            </p>
+            <details className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+              <summary className="cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded select-none">
+                How tool calls work
+              </summary>
+              <p className="m-0 mt-1.5 leading-relaxed">
+                Every executed tool call and its real server status appears here. An action is only marked
+                APPLIED after the workspace verifies the actual effect (player position, playback state,
+                geometry selection, persisted capture). Commands run against the same allowlisted tool
+                registry the voice adapter would use — nothing is simulated client-side.
+              </p>
+            </details>
           )}
           {log.map((en) => (
             <div

@@ -164,6 +164,7 @@ export interface MemoryIndexStatus {
   indexed_document_count: number;
   ai_observations_count: number;
   qa_fixture_count?: number;
+  unverified_count?: number;
   deterministic_events_count: number;
   videodb_configured: boolean;
   gemini_configured: boolean;

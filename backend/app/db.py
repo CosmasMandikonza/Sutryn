@@ -77,7 +77,7 @@ def _backfill_evidence_kinds(engine) -> None:
     from unconfigured runs are classified as qa_fixture (conservative truth).
     Idempotent: only NULL rows are touched.
     """
-    from app.evidence import EVIDENCE_DETERMINISTIC, classify_provider
+    from app.evidence import EVIDENCE_DETERMINISTIC, backfill_kind
 
     with engine.begin() as conn:
         conn.execute(
@@ -95,23 +95,22 @@ def _backfill_evidence_kinds(engine) -> None:
             ),
             {"det": EVIDENCE_DETERMINISTIC},
         )
-        for provider, kind in conn.execute(
-            text(
-                "SELECT DISTINCT provider, evidence_kind FROM mediaobservation "
+        # PR #30 review at ac083bc P0-1: backfill is INDEPENDENT of the
+        # current credential state — a key configured TODAY never promotes
+        # legacy rows to live_model; unknown legacy rows stay unverified.
+        for table in ("mediaobservation", "temporalobservation"):
+            cond = (
                 "WHERE evidence_kind IS NULL AND modality IN ('ai_observation', 'transcript_segment')"
+                if table == "mediaobservation"
+                else "WHERE evidence_kind IS NULL"
             )
-        ).fetchall():
-            conn.execute(
-                text("UPDATE mediaobservation SET evidence_kind = :k WHERE provider = :p AND evidence_kind IS NULL"),
-                {"k": classify_provider(provider), "p": provider},
-            )
-        for provider, kind in conn.execute(
-            text("SELECT DISTINCT provider, evidence_kind FROM temporalobservation WHERE evidence_kind IS NULL")
-        ).fetchall():
-            conn.execute(
-                text("UPDATE temporalobservation SET evidence_kind = :k WHERE provider = :p AND evidence_kind IS NULL"),
-                {"k": classify_provider(provider), "p": provider},
-            )
+            for (provider,) in conn.execute(
+                text(f"SELECT DISTINCT provider FROM {table} {cond}")
+            ).fetchall():
+                conn.execute(
+                    text(f"UPDATE {table} SET evidence_kind = :k WHERE provider = :p AND evidence_kind IS NULL"),
+                    {"k": backfill_kind(provider), "p": provider},
+                )
 
 
 def create_db_and_tables() -> None:

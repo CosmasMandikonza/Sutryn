@@ -558,7 +558,7 @@ def run_temporal_pipeline(
                         activity_candidate=draft.activity_candidate,
                         provider=result.provider,
                         model=result.model_name,
-                        evidence_kind=classify_provider(result.provider),
+                        evidence_kind=result.evidence_kind or classify_provider(result.provider),
                         source_sha256=sha,
                         prompt_version=TEMPORAL_PROMPT_VERSION,
                         processing_version=TEMPORAL_PROCESSING_VERSION,

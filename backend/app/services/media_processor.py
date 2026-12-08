@@ -541,7 +541,7 @@ def run_processing_job(
                         width=matched_env.width if matched_env else media_info.width,
                         height=matched_env.height if matched_env else media_info.height,
                         provider=inference_result.provider,
-                        evidence_kind=classify_provider(inference_result.provider),
+                        evidence_kind=getattr(inference_result, "evidence_kind", None) or classify_provider(inference_result.provider),
                         summary=ai_obs.summary,
                         metadata_json=json.dumps(
                             {

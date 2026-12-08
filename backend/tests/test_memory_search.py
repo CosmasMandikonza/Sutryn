@@ -142,6 +142,7 @@ class _StubGroundedMultimodalProvider(MultimodalInferenceProvider):
         return True
 
     def analyze(self, frames: list[FrameEnvelope], audio_relative_path: str | None = None) -> InferenceResult:
+        # P0-1: a test double stamps its own provenance at the boundary.
         obs = []
         for f in frames:
             if f.source_media_time_ms == 4000:
@@ -168,6 +169,7 @@ class _StubGroundedMultimodalProvider(MultimodalInferenceProvider):
                 )
         return InferenceResult(
             provider="gemini",
+            evidence_kind="qa_fixture",
             model_name="gemini-2.5-flash",
             status="completed",
             message=f"Generated {len(obs)} test-provider observations.",
@@ -186,6 +188,7 @@ class _FailingProvider(MultimodalInferenceProvider):
     def analyze(self, frames: list[FrameEnvelope], audio_relative_path: str | None = None) -> InferenceResult:
         return InferenceResult(
             provider="gemini",
+            evidence_kind="qa_fixture",
             model_name="gemini-2.5-flash",
             status="failed",
             message="Simulated upstream provider outage (503 Service Unavailable).",

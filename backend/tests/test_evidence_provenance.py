@@ -79,7 +79,7 @@ def _obs(start, end, description, activity):
     }
 
 
-def _seed_obs(client, case_id: str, asset_id: str, activity="object_manipulation"):
+def _seed_obs(client, case_id: str, asset_id: str, activity="object_manipulation", with_key: bool = False):
     """Run the temporal pipeline with a local QA double (2 windows for the 12s clip)."""
     from app.db import get_session
 
@@ -96,6 +96,13 @@ def _seed_obs(client, case_id: str, asset_id: str, activity="object_manipulation
         retry_backoff_seconds=0.0,
         client_factory=lambda _k: SimpleNamespace(models=_MockWindowModels(responses)),
     )
+    if with_key:
+        import os
+
+        os.environ["GEMINI_API_KEY"] = "key-present-but-client-injected"
+        from app.config import get_settings
+
+        get_settings.cache_clear()
     job = ProcessingJob(
         case_id=UUID(case_id),
         asset_id=UUID(asset_id),
@@ -117,6 +124,9 @@ def _seed_obs(client, case_id: str, asset_id: str, activity="object_manipulation
 
 
 def test_classify_provider_rules(client, monkeypatch):
+    """PR #30 review at ac083bc P0-1: key presence is NEVER proof of live
+    inference. Name-based fallback classifies legacy runs as unverified, and
+    only the provider's own execution boundary can stamp live_model."""
     from app import evidence as ev
 
     # QA doubles are always fixtures regardless of configured keys
@@ -127,12 +137,28 @@ def test_classify_provider_rules(client, monkeypatch):
     assert ev.classify_provider("ffmpeg_scene_detector") == EVIDENCE_DETERMINISTIC
     assert ev.classify_provider("") == EVIDENCE_DETERMINISTIC
     assert ev.classify_provider(None) == EVIDENCE_DETERMINISTIC
-    # Without a configured key, a "gemini" run is by definition an injected double
-    assert ev.classify_provider("gemini") == EVIDENCE_QA_FIXTURE
-    # With a configured key, named provider runs classify as live
-    monkeypatch.setattr(ev, "_gemini_configured", lambda: True)
-    assert ev.classify_provider("gemini") == EVIDENCE_LIVE_MODEL
-    assert ev.classify_provider("local_qa_double") == EVIDENCE_QA_FIXTURE
+    # Legacy named-provider runs: unverified regardless of CURRENT key state
+    assert ev.classify_provider("gemini") == ev.EVIDENCE_UNVERIFIED
+    assert ev.backfill_kind("gemini") == ev.EVIDENCE_UNVERIFIED
+
+    # Boundary stamping: injected factory -> fixture EVEN WITH a key
+    from app.services.providers import GeminiMultimodalProvider
+
+    injected = GeminiMultimodalProvider(max_retries=1, retry_backoff_seconds=0.0, client_factory=lambda _k: object())
+    monkeypatch.setenv("GEMINI_API_KEY", "some-real-looking-key")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    assert injected.evidence_kind() == EVIDENCE_QA_FIXTURE
+
+    # Real SDK path (no injected factory) + configured key -> live stamp
+    real = GeminiMultimodalProvider(max_retries=1, retry_backoff_seconds=0.0)
+    assert real.evidence_kind() == EVIDENCE_LIVE_MODEL
+
+    # Real SDK path without key -> fixture
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    get_settings.cache_clear()
+    assert real.evidence_kind() == EVIDENCE_QA_FIXTURE
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +214,33 @@ def test_qa_fixture_never_counts_as_ai_evidence(client):
     for hit in body["hits"]:
         assert hit["evidence_kind"] == EVIDENCE_QA_FIXTURE
         assert hit["model_generated"] is False
+
+
+def test_key_presence_never_promotes_injected_output(client, monkeypatch):
+    """PR #30 review P0-1 acceptance case: a mocked Gemini adapter WITH a
+    nonempty key configured still produces qa_fixture evidence — and legacy
+    rows backfill as unverified even with the key present."""
+    import os
+
+    from app.config import get_settings
+
+    monkeypatch.setenv("GEMINI_API_KEY", "key-present-but-client-injected")
+    get_settings.cache_clear()
+    case = _create_case(client, "Key Present Fixture Case")
+    asset = _upload(client, case["id"], "clip.mp4", read_video_proc_laparoscopic())
+    _seed_obs(client, case["id"], asset["id"])
+
+    from app.db import get_session
+
+    session_gen = client.app.dependency_overrides[get_session]()
+    req_session: Session = next(session_gen)
+    obs_rows = req_session.exec(select(TemporalObservation)).all()
+    assert obs_rows, "pipeline should still run via the injected double"
+    assert all(o.evidence_kind == EVIDENCE_QA_FIXTURE for o in obs_rows)
+
+    status = client.get(f"/api/cases/{case['id']}/memory/status").json()
+    assert status["ai_observations_count"] == 0
+    assert status["qa_fixture_count"] >= 2
 
 
 def test_clean_live_case_has_no_qa_contamination(client):

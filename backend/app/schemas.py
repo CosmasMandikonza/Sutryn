@@ -235,6 +235,7 @@ class MemoryIndexStatusRead(BaseModel):
     indexed_document_count: int
     ai_observations_count: int
     qa_fixture_count: int = 0
+    unverified_count: int = 0
     deterministic_events_count: int
     videodb_configured: bool
     gemini_configured: bool

@@ -101,6 +101,10 @@ mic-denied handling) is implemented client-side.
 
 ## Attribution
 
-Development performed with **IBM Bob as the primary coding tool**, with
-**Z.ai** model assistance; recorded truthfully per the project's standing
-attribution requirement.
+Development used AI-assisted coding tools — **IBM Bob** (during its trial
+period, founder-reported) and **Z.ai** models thereafter. Repository
+history verifies WHICH work happened when, but cannot attribute which tool
+produced each commit; the per-milestone tool role recorded in
+`docs/submission/IBM_BOB_EVIDENCE.md` is founder-reported, and the
+challenge's primary-tool eligibility question remains open with the
+organizers (SUBMISSION_CHECKLIST item 6).

@@ -25,3 +25,16 @@
 | **1:50 – 2:15** | **5. Truthful Unknown, No-Results & Failure States** (`/cases/:id`) | Query an unrelated term (`"cardiac bypass"`) → show **`No matching moments found`** (*"Absence of a search hit does not prove an event did not occur"*). Click the top **`Media verified · AI offline`** pill to expand **Diagnostics**, showing FFprobe validation vs browser playback vs Gemini configuration state honestly. | *"In medical software, honesty matters as much as speed. An unrelated query returns 'no matching moments found' without claiming an event didn't occur. When AI credentials aren't configured, Sutryn never fabricates clinical phases or diagnoses—it tells you plainly and keeps diagnostics one click away."* |
 | **2:15 – 2:35** | **6. Architecture, Responsive Mobile & IBM Bob Provenance** (quick 390px view or slide) | Show the clean 390px mobile responsive view (or Slide 4 Architecture & Bob provenance). | *"The core full-stack foundation—case CRUD, chunked uploads, FFprobe validation, byte-range streaming, and React routing—was built with IBM Bob, and extended with FFmpeg preprocessing, FTS5/Gemini/VideoDB adapters, and this Surgical Radiography UI, backed by 41 automated tests and zero-overflow desktop and mobile QA."* |
 | **2:35 – 2:55** | **7. AI for Good Impact & Closing** (Closing slide) | Show Slide 8 (AI for Good beneficiary + roadmap: reference 3D anatomy & human-reviewed Sentinel checkpoints). | *"Our goal is accessible, evidence-grounded surgical learning for trainees everywhere—on an ordinary laptop, with zero black-box clinical guesses. Sutryn: see what the operating room can remember."* |
+
+---
+
+## Update (2026-12-08): demonstration case change
+
+Record the demo against the **"Laparoscopic Trainer — Synthetic Fixture"**
+case (self-generated footage, no third-party rights dependencies) rather
+than the interview-style robotics clip. During recording, state honestly:
+- "AI offline" appears when no Gemini key is configured — deterministic
+  pixel/audio analysis and provenance-badged evidence still run.
+- Reference anatomy is generic and not procedure-matched; it is opt-in.
+- Voice: with no server key the dock shows the honest offline message; the
+  typed tool dock executes the identical allowlisted tools on camera.

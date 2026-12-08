@@ -335,7 +335,7 @@ export function AnatomyStage({
           color: "var(--rad-ink-secondary)",
         }}
       >
-        <strong style={{ color: "var(--rad-ink)" }}>Generic reference anatomy</strong> — {manifest.profile_label}.{" "}
+        <strong style={{ color: "var(--rad-ink)" }}>Generic reference anatomy (not procedure-matched)</strong> — {manifest.profile_label}.{" "}
         Never patient-registered and never auto-associated with this case recording.{" "}
         <span style={{ color: "var(--rad-ink-muted)" }}>{manifest.source.official_attribution}</span>
       </div>

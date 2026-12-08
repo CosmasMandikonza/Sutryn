@@ -14,15 +14,26 @@ import json
 from types import SimpleNamespace
 from uuid import uuid4
 
+from sqlmodel import Session
+
 from fastapi.testclient import TestClient
 
 
 class _FakeLiveSession:
-    """Fake client.aio.live.connect() result: yields scripted server messages."""
+    """
+    Fake matching the OFFICIAL SDK semantics (PR #30 review at ac083bc P0-2):
+    - send_realtime_input(audio=Blob) is the realtime audio input method;
+    - receive() returns an async iterator that ENDS when a turn completes —
+      the adapter must loop around it for subsequent turns;
+    - send_realtime_input(audio_stream_end=True) signals end-of-audio.
+    """
 
-    def __init__(self, messages: list):
-        self._messages = messages
+    def __init__(self, turns: list[list]):
+        # turns: list of per-turn message lists; receive() yields one turn then stops
+        self._turns = turns
+        self._current: list = []
         self.sent_audio: list[bytes] = []
+        self.audio_stream_ended = False
         self.tool_responses: list[list[dict]] = []
         self.closed = False
 
@@ -34,27 +45,43 @@ class _FakeLiveSession:
         return False
 
     def receive(self):
-        # Matches the real google-genai live session surface, which returns an
-        # async iterator from receive().
+        self._current = list(self._turns.pop(0)) if self._turns else []
         return self
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        if self._messages:
-            return self._messages.pop(0)
-        await asyncio.sleep(0.03)
+        if self._current:
+            return self._current.pop(0)
+        if self._turns:
+            self._current = list(self._turns.pop(0))
+            return self._current.pop(0)
+        # No scripted turns left: model the real SDK's BLOCKING receive —
+        # wait (never tight-loop) until the session is closed.
+        while not self.closed:
+            await asyncio.sleep(0.05)
         raise StopAsyncIteration
 
+    async def send_realtime_input(self, audio=None, audio_stream_end=None):
+        if audio_stream_end:
+            self.audio_stream_ended = True
+        elif audio is not None:
+            self.sent_audio.append(audio.data)
+
     async def send(self, input):
-        self.sent_audio.append(input.data)
+        # Legacy method kept ONLY to prove the adapter prefers
+        # send_realtime_input now.
+        raise AssertionError("adapter must use send_realtime_input")
 
     async def send_tool_response(self, function_responses):
         self.tool_responses.append(function_responses)
 
     async def cancel(self):
         pass
+
+
+TURN_END = object()
 
 
 def _tool_call_message():
@@ -106,7 +133,7 @@ def test_voice_tool_call_gated_on_browser_ack(client, monkeypatch):
     adapter WAITS for the browser's verified ACK before send_tool_response —
     and the response carries the ACTUAL outcome."""
     _install_key(monkeypatch)
-    fake = _FakeLiveSession([_tool_call_message()])
+    fake = _FakeLiveSession([[_tool_call_message()]])
     case = client.post("/api/cases", json={"title": "Voice ACK Gate"}).json()
 
     from app.main import create_app
@@ -167,7 +194,7 @@ def test_voice_ack_timeout_reports_failure_to_model(client, monkeypatch):
     """If the browser never verifies the action, the model is told it FAILED —
     never an assumed success."""
     _install_key(monkeypatch)
-    fake = _FakeLiveSession([_tool_call_message()])
+    fake = _FakeLiveSession([[_tool_call_message()]])
     case = client.post("/api/cases", json={"title": "Voice ACK Timeout"}).json()
 
     from app.services import live_voice as lv
@@ -203,6 +230,134 @@ def test_voice_ack_timeout_reports_failure_to_model(client, monkeypatch):
         assert tool_result is not None and tool_result["ok"] is False
         assert fake.tool_responses
         assert fake.tool_responses[0][0]["response"]["ok"] is False
+
+
+
+
+def test_voice_multi_turn_and_audio_end(client, monkeypatch):
+    """Official lifecycle (PR #30 review P0-2): realtime input method,
+    audio_stream_end on PTT release, and a SECOND turn after the first
+    receive() iterator ends."""
+    import io as _io
+    import base64 as _b64
+
+    _install_key(monkeypatch)
+    turn1 = [_tool_call_message()]
+    turn2 = [
+        SimpleNamespace(data=b"second-turn-audio", server_content=None, tool_call=None, turn_complete=True),
+    ]
+    fake = _FakeLiveSession([turn1, turn2])
+    case = client.post("/api/cases", json={"title": "Voice Multi Turn"}).json()
+
+    from app.services import live_voice as lv
+
+    original_init = lv.LiveVoiceSession.__init__
+
+    def patched_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        self._live_connect = _make_fake_factory(fake)
+
+    monkeypatch.setattr(lv.LiveVoiceSession, "__init__", patched_init)
+
+    with client.websocket_connect(f"/ws/cases/{case['id']}/voice") as ws:
+        ws.send_json({"type": "start", "session_id": "s1"})
+        status = ws.receive_json()
+        assert status["adapter_status"] == "connected"
+
+        # Mic chunk goes through send_realtime_input (NOT legacy send)
+        ws.send_json({
+            "type": "audio",
+            "data_b64": _b64.b64encode(b"pcm-chunk").decode("ascii"),
+        })
+        # PTT release -> documented end-of-audio signal
+        ws.send_json({"type": "audio_end"})
+
+        # Turn 1 output + tool call flow
+        audio1 = ws.receive_json()
+        assert audio1["type"] == "audio"
+        assert audio1["data_b64"]
+        ack_req = ws.receive_json()
+        assert ack_req["type"] == "tool_ack_required"
+        ws.send_json({
+            "type": "ack",
+            "request_id": ack_req["request_id"],
+            "outcome": "applied",
+            "actual": {"playback_status": "ready"},
+        })
+        result1 = ws.receive_json()
+        assert result1["type"] == "tool_result", f"got: {result1}"
+        assert result1["ok"] is True, f"tool failed: {result1}"
+
+        # Turn 2 arrives via the repeated receive loop
+        audio2 = ws.receive_json()
+        assert audio2["type"] == "audio"
+
+        # Fake received realtime input + end-of-audio; legacy send never used
+        assert fake.sent_audio and fake.sent_audio[0] == b"pcm-chunk"
+        assert fake.audio_stream_ended is True
+
+        ws.send_json({"type": "stop"})
+
+
+def test_voice_capture_requests_frozen_frontend_identity(client, monkeypatch):
+    """Voice-initiated capture carries require_frontend_frozen_identity — the
+    browser must confirm via the same frozen-source flow as typed captures,
+    and the durable ledger records the voice request + verified outcome."""
+    _install_key(monkeypatch)
+    capture_call = SimpleNamespace(
+        data=None,
+        server_content=None,
+        tool_call=SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(name="capture_source_frame", args={}, id="fc-cap"),
+            ]
+        ),
+        turn_complete=False,
+    )
+    fake = _FakeLiveSession([[capture_call]])
+    case = client.post("/api/cases", json={"title": "Voice Capture"}).json()
+
+    from app.services import live_voice as lv
+
+    original_init = lv.LiveVoiceSession.__init__
+
+    def patched_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        self._live_connect = _make_fake_factory(fake)
+
+    monkeypatch.setattr(lv.LiveVoiceSession, "__init__", patched_init)
+
+    with client.websocket_connect(f"/ws/cases/{case['id']}/voice") as ws:
+        ws.send_json({"type": "start", "session_id": "s1"})
+        assert ws.receive_json()["adapter_status"] == "connected"
+        ack_req = ws.receive_json()
+        assert ack_req["type"] == "tool_ack_required", f"got: {ack_req}"
+        action = ack_req["client_action"]
+        assert action["action"] == "capture_source_frame"
+        assert action["params"]["require_frontend_frozen_identity"] is True
+
+        # Human decides (applied) — the durable ledger must reflect it
+        ws.send_json({
+            "type": "ack",
+            "request_id": ack_req["request_id"],
+            "outcome": "applied",
+            "actual": {"capture_id": "abc123", "asset_id": "frozen", "at_ms": 3000},
+        })
+        result = ws.receive_json()
+        assert result["type"] == "tool_result", f"got: {result}"
+        assert result["ok"] is True, f"tool failed: {result}"
+
+    from app.db import get_session
+
+    session_gen = client.app.dependency_overrides[get_session]()
+    req_session: Session = next(session_gen)
+    from sqlmodel import select as _select
+    from app.models_review import ToolRequestLedger
+
+    rows = req_session.exec(_select(ToolRequestLedger)).all()
+    voice_rows = [r for r in rows if r.tool_name == "capture_source_frame"]
+    assert voice_rows and voice_rows[0].status == "applied"
+    assert json.loads(voice_rows[0].outcome_json or "{}")["actual"]["capture_id"] == "abc123"
 
 
 def test_voice_rejects_unknown_case(client):

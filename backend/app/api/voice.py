@@ -118,6 +118,11 @@ async def voice_socket(
                 if not ok:
                     await send_json({"type": "error", "message": "No pending ACK for this request_id"})
 
+            elif mtype == "audio_end":
+                # Push-to-talk released — documented end-of-audio signal
+                if session is not None:
+                    await session.end_audio_stream()
+
             elif mtype == "cancel":
                 if session is not None:
                     await session.cancel_turn()

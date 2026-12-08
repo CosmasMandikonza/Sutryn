@@ -40,6 +40,7 @@ from app.evidence import (
     EVIDENCE_DETERMINISTIC,
     EVIDENCE_LIVE_MODEL,
     EVIDENCE_QA_FIXTURE,
+    EVIDENCE_UNVERIFIED,
     classify_provider,
 )
 from app.models import MediaObservation, ProcessingJob, VideoAsset
@@ -135,6 +136,8 @@ class MemoryIndexStatus:
     ai_observations_count: int = 0
     # Observations produced by test doubles / unconfiguted runs — NEVER AI citations.
     qa_fixture_count: int = 0
+    # Legacy rows created before provenance was recorded — never promoted by a later key.
+    unverified_count: int = 0
     deterministic_events_count: int = 0
     videodb_configured: bool = False
     gemini_configured: bool = False
@@ -900,7 +903,8 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
         ).all()
         ai_count = sum(1 for r in kind_rows if str(r[0]) == EVIDENCE_LIVE_MODEL)
         qa_count = sum(1 for r in kind_rows if str(r[0]) == EVIDENCE_QA_FIXTURE)
-        det_count = len(rows) - ai_count - qa_count
+        unv_count = sum(1 for r in kind_rows if str(r[0]) == EVIDENCE_UNVERIFIED)
+        det_count = len(rows) - ai_count - qa_count - unv_count
         if det_count < 0:
             det_count = 0
 
@@ -915,11 +919,11 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             )
         else:
             state = "indexed" if ai_count > 0 else "partial"
-            qa_note = (
-                f" {qa_count} QA-fixture observation(s) are present and are NOT counted as AI evidence."
-                if qa_count > 0
-                else ""
-            )
+            qa_note = ""
+            if qa_count > 0:
+                qa_note += f" {qa_count} QA-fixture observation(s) are present and are NOT counted as AI evidence."
+            if unv_count > 0:
+                qa_note += f" {unv_count} legacy observation(s) remain UNVERIFIED and are NOT counted as AI evidence."
             if ai_count > 0:
                 msg = (
                     f"SQLite FTS5 index active: {ai_count} live-model observation(s) and "
@@ -943,6 +947,7 @@ class LocalSQLiteFTSMemoryEngine(MemoryEngine):
             indexed_document_count=len(rows),
             ai_observations_count=ai_count,
             qa_fixture_count=qa_count,
+            unverified_count=unv_count,
             deterministic_events_count=det_count,
             videodb_configured=videodb_cfg,
             gemini_configured=gemini_cfg,

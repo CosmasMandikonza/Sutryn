@@ -32,31 +32,53 @@ EVIDENCE_LIVE_MODEL = "live_model"
 EVIDENCE_DETERMINISTIC = "deterministic"
 EVIDENCE_HUMAN = "human"
 EVIDENCE_QA_FIXTURE = "qa_fixture"
+# Legacy rows created before provenance was recorded — neither provably live
+# nor provably a fixture. Never promoted on the basis of a CURRENT key.
+EVIDENCE_UNVERIFIED = "unverified"
 
-ALL_EVIDENCE_KINDS = (EVIDENCE_LIVE_MODEL, EVIDENCE_DETERMINISTIC, EVIDENCE_HUMAN, EVIDENCE_QA_FIXTURE)
+ALL_EVIDENCE_KINDS = (
+    EVIDENCE_LIVE_MODEL,
+    EVIDENCE_DETERMINISTIC,
+    EVIDENCE_HUMAN,
+    EVIDENCE_QA_FIXTURE,
+    EVIDENCE_UNVERIFIED,
+)
 
 DETERMINISTIC_PROVIDERS = frozenset({"ffmpeg", "deterministic", "local_pixel_analysis", ""})
 
 
-def _gemini_configured() -> bool:
-    try:
-        return bool(get_settings().gemini_api_key.strip())
-    except Exception:
-        return False
+def live_or_fixture(injected_client: bool, key_configured: bool) -> str:
+    """
+    The ONLY path to EVIDENCE_LIVE_MODEL: the provider stamps this at the
+    actual execution boundary — a REAL SDK client (never an injected factory)
+    running with configured credentials. Everything else is a fixture.
+    An API key alone is never proof of live inference.
+    """
+    if injected_client or not key_configured:
+        return EVIDENCE_QA_FIXTURE
+    return EVIDENCE_LIVE_MODEL
 
 
 def classify_provider(provider: str | None) -> str:
-    """Classify an observation's evidence kind from the producing provider."""
+    """
+    Name-based FALLBACK classification, used only when no provider-stamped
+    evidence_kind exists. It can NEVER return live_model — key presence is
+    not proof of live inference (PR #30 review at ac083bc, P0-1).
+    """
     name = (provider or "").strip()
     if name.startswith("local_qa"):
         return EVIDENCE_QA_FIXTURE
     if name in DETERMINISTIC_PROVIDERS or name.startswith("ffmpeg"):
         return EVIDENCE_DETERMINISTIC
-    # Known named adapters count as live only when credentials are configured;
-    # an unconfigured run is by definition an injected test double.
-    if _gemini_configured():
-        return EVIDENCE_LIVE_MODEL
-    return EVIDENCE_QA_FIXTURE
+    # Named adapters (e.g. "gemini") from legacy runs cannot be verified
+    # after the fact — stay unverified regardless of the CURRENT key state.
+    return EVIDENCE_UNVERIFIED
+
+
+def backfill_kind(provider: str | None) -> str:
+    """Conservative classification for legacy rows missing evidence_kind,
+    independent of the current credential state."""
+    return classify_provider(provider)
 
 
 def kind_is_model(kind: str | None) -> bool:

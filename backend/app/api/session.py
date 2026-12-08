@@ -14,8 +14,6 @@ must relay a tool response to the model ONLY after this ledger shows the
 action was applied (or honestly failed) — never on dispatch alone.
 """
 
-import json
-from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
 
@@ -27,6 +25,7 @@ from app.db import get_session
 from app.models import Case
 from app.models_review import ToolRequestLedger
 from app.services.session_tools import ToolRegistry, ToolRequest, ToolResult
+from app.services.tool_ledger import record_ack, record_dispatch
 
 router = APIRouter(prefix="/cases/{case_id}/session", tags=["session"])
 
@@ -74,32 +73,15 @@ def _ledger_entry(
     asset_uuid: Optional[UUID],
 ) -> ToolRequestLedger:
     """Create the durable ledger row, rejecting replayed request ids."""
-    existing = session.exec(
-        select(ToolRequestLedger).where(
-            ToolRequestLedger.case_id == case_id,
-            ToolRequestLedger.request_id == payload.request_id,
-        )
-    ).first()
-    if existing is not None:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "REPLAYED_REQUEST_ID",
-                "message": f"request_id {payload.request_id} was already processed for this case.",
-            },
-        )
-    entry = ToolRequestLedger(
+    return record_dispatch(
+        session,
         case_id=case_id,
-        asset_id=asset_uuid,
         request_id=payload.request_id,
         session_id=payload.session_id,
         tool_name=payload.tool_name,
-        frozen_params_json=json.dumps(payload.params, default=str),
+        params=payload.params,
+        asset_id=asset_uuid,
     )
-    session.add(entry)
-    session.commit()
-    session.refresh(entry)
-    return entry
 
 
 @router.post("/tools/dispatch", response_model=ToolDispatchResponse)
@@ -137,10 +119,6 @@ def dispatch_tool(
     result: ToolResult = registry.execute(req, session)
 
     ack_required = bool(result.client_action)
-    entry.status = "dispatched"
-    entry.updated_at = datetime.now(timezone.utc)
-    session.add(entry)
-    session.commit()
 
     return ToolDispatchResponse(
         tool_name=result.tool_name,
@@ -165,30 +143,14 @@ def ack_tool(
     matching ledger row shows applied/failed with these actual details.
     """
     _require_case(case_id, session)
-    entry = session.exec(
-        select(ToolRequestLedger).where(
-            ToolRequestLedger.case_id == case_id,
-            ToolRequestLedger.request_id == payload.request_id,
-        )
-    ).first()
-    if entry is None:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "UNKNOWN_REQUEST_ID", "message": "No dispatched request with this id for this case."},
-        )
-    if entry.status in ("applied", "failed"):
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "ALREADY_ACKED", "message": f"Request {payload.request_id} was already acknowledged."},
-        )
-    entry.status = "applied" if payload.outcome == "applied" else "failed"
-    entry.outcome_json = json.dumps(
-        {"actual": payload.actual, "error_message": payload.error_message},
-        default=str,
+    entry = record_ack(
+        session,
+        case_id=case_id,
+        request_id=payload.request_id,
+        outcome=payload.outcome,
+        actual=payload.actual,
+        error_message=payload.error_message,
     )
-    entry.updated_at = datetime.now(timezone.utc)
-    session.add(entry)
-    session.commit()
     return {
         "request_id": entry.request_id,
         "tool_name": entry.tool_name,

@@ -230,12 +230,36 @@ class ToolRegistry:
         )
 
     def _capture_source_frame(self, req: ToolRequest, session: Session) -> ToolResult:
-        # Consequential action: requires explicit user intent, not voice-only.
+        """Consequential action: requires explicit user intent — NEVER applied
+        on voice/typed dispatch alone. Model-supplied asset/time hints are
+        VALIDATED server-side; the frontend must still apply its own FROZEN
+        source identity (active recording + playhead at request time) and
+        confirm before anything persists."""
+        params = dict(req.params)
+        hint_asset = params.get("asset_id")
+        if hint_asset:
+            try:
+                aid = UUID(str(hint_asset))
+            except ValueError:
+                return ToolResult(tool_name=req.tool_name, status="failed", message="asset_id is not a valid id.")
+            asset = session.get(VideoAsset, aid)
+            if not asset or asset.case_id != self.case_id:
+                return ToolResult(tool_name=req.tool_name, status="not_found", message="Asset not found in this case.")
+            params["asset_id"] = str(aid)
+        hint_at = params.get("at_ms")
+        if hint_at is not None:
+            try:
+                params["at_ms"] = int(hint_at)
+                if params["at_ms"] < 0:
+                    return ToolResult(tool_name=req.tool_name, status="failed", message="at_ms must be >= 0.")
+            except (TypeError, ValueError):
+                return ToolResult(tool_name=req.tool_name, status="failed", message="at_ms must be an integer.")
+        params["require_frontend_frozen_identity"] = True
         return ToolResult(
             tool_name=req.tool_name,
             status="ok",
             message="Capture requested — awaiting explicit frontend confirmation.",
-            client_action={"action": "capture_source_frame", "params": dict(req.params)},
+            client_action={"action": "capture_source_frame", "params": params},
         )
 
     def _get_context(self, req: ToolRequest, session: Session) -> ToolResult:

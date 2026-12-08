@@ -66,3 +66,29 @@
     }
   }
 }
+
+/* Surgical Radiography scrollbars — thin, token-colored, no bright white */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rad-border-strong) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--rad-border-strong, #2A4A58);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--rad-accent, #2A7A8F);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}

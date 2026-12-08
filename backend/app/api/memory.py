@@ -50,6 +50,7 @@ def _status_to_read(st: MemoryIndexStatus) -> MemoryIndexStatusRead:
         indexed_document_count=st.indexed_document_count,
         ai_observations_count=st.ai_observations_count,
         qa_fixture_count=st.qa_fixture_count,
+        unverified_count=st.unverified_count,
         deterministic_events_count=st.deterministic_events_count,
         videodb_configured=st.videodb_configured,
         gemini_configured=st.gemini_configured,
