@@ -336,7 +336,9 @@ def test_voice_capture_requests_frozen_frontend_identity(client, monkeypatch):
         assert action["action"] == "capture_source_frame"
         assert action["params"]["require_frontend_frozen_identity"] is True
 
-        # Human decides (applied) — the durable ledger must reflect it
+        # Human decides (applied) over the SAME WebSocket session — the
+        # adapter's own ACK wait resolves (this is the 0f913bf-review fix;
+        # HTTP alone would never resolve it).
         ws.send_json({
             "type": "ack",
             "request_id": ack_req["request_id"],
@@ -346,6 +348,17 @@ def test_voice_capture_requests_frozen_frontend_identity(client, monkeypatch):
         result = ws.receive_json()
         assert result["type"] == "tool_result", f"got: {result}"
         assert result["ok"] is True, f"tool failed: {result}"
+        assert result["actual"]["capture_id"] == "abc123"
+
+        # A second turn must still flow after the confirmed capture
+        ws.send_json({
+            "type": "ack",
+            "request_id": ack_req["request_id"],
+            "outcome": "applied",
+            "actual": {},
+        })
+        late = ws.receive_json()
+        assert late["type"] == "error" and "No pending ACK" in late["message"]
 
     from app.db import get_session
 
@@ -356,8 +369,60 @@ def test_voice_capture_requests_frozen_frontend_identity(client, monkeypatch):
 
     rows = req_session.exec(_select(ToolRequestLedger)).all()
     voice_rows = [r for r in rows if r.tool_name == "capture_source_frame"]
-    assert voice_rows and voice_rows[0].status == "applied"
+    assert len(voice_rows) == 1, "capture request recorded exactly once"
+    assert voice_rows[0].status == "applied"
     assert json.loads(voice_rows[0].outcome_json or "{}")["actual"]["capture_id"] == "abc123"
+
+
+def test_voice_late_ack_after_timeout_records_no_success(client, monkeypatch):
+    """PR #30 review at 0f913bf: after the ACK wait times out (model already
+    told 'failed'), a late human confirmation must NOT become a recorded
+    success and must not reach the model."""
+    _install_key(monkeypatch)
+    fake = _FakeLiveSession([[_tool_call_message()]])
+    case = client.post("/api/cases", json={"title": "Voice Late ACK"}).json()
+
+    from app.services import live_voice as lv
+
+    original_init = lv.LiveVoiceSession.__init__
+
+    def patched_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        self._live_connect = _make_fake_factory(fake)
+        self.ack_timeout_seconds = 0.2
+
+    monkeypatch.setattr(lv.LiveVoiceSession, "__init__", patched_init)
+
+    import time
+
+    with client.websocket_connect(f"/ws/cases/{case['id']}/voice") as ws:
+        ws.send_json({"type": "start", "session_id": "s1"})
+        assert ws.receive_json()["adapter_status"] == "connected"
+        ws.receive_json()  # audio
+        ws.receive_json()  # tool_ack_required — let it expire
+        deadline = time.time() + 4
+        tool_result = None
+        while time.time() < deadline:
+            try:
+                msg = ws.receive_json()
+            except Exception:
+                break
+            if msg.get("type") == "tool_result":
+                tool_result = msg
+                break
+        assert tool_result is not None and tool_result["ok"] is False
+        before = len(fake.tool_responses)
+
+        # Late human confirmation arrives after the model already got "failed"
+        ws.send_json({
+            "type": "ack",
+            "request_id": "does-not-matter",
+            "outcome": "applied",
+            "actual": {"late": True},
+        })
+        reply = ws.receive_json()
+        assert reply["type"] == "error"
+        assert len(fake.tool_responses) == before, "model must not receive a late success"
 
 
 def test_voice_rejects_unknown_case(client):

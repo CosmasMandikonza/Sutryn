@@ -76,6 +76,7 @@ class LiveVoiceSession:
         self._live_connect = live_connect  # injected for tests; default = real SDK
         self.ack_timeout_seconds = ack_timeout_seconds
         self._session: Any = None
+        self._live_cm: Any = None  # retained async context manager from connect
         self._receive_task: asyncio.Task | None = None
         self._pending_acks: dict[str, asyncio.Future] = {}
 
@@ -97,6 +98,7 @@ class LiveVoiceSession:
 
         self._receive_task = asyncio.create_task(self._receive_loop())
 
+
     async def _connect_live(self) -> Any:
         """Real google-genai Live connection (only when credentials exist)."""
         from google import genai as genai_sdk
@@ -113,6 +115,9 @@ class LiveVoiceSession:
             model=settings.gemini_live_model,
             config=config,
         )
+        # Enter here but RETAIN the manager on the instance for symmetric
+        # __aexit__ in close() — never discard the context manager.
+        self._live_cm = connect
         return await connect.__aenter__()
 
     @staticmethod
@@ -122,24 +127,34 @@ class LiveVoiceSession:
         return [genai_types.FunctionDeclaration(**decl) for decl in TOOL_DECLARATIONS]
 
     async def close(self) -> None:
+        # 1. Stop receiving and await task shutdown (no orphaned loops).
         if self._receive_task is not None:
             self._receive_task.cancel()
+            try:
+                await self._receive_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
             self._receive_task = None
-        # Fail any pending ACK waiters so nothing hangs.
+        # 2. Fail any pending ACK waiters so nothing hangs.
         for future in self._pending_acks.values():
             if not future.done():
                 future.set_result({"ok": False, "error": "session closed"})
         self._pending_acks.clear()
+        # 3. Exit the retained connect context manager (official cleanup), or
+        # close an injected fake directly.
+        if self._live_cm is not None:
+            try:
+                await self._live_cm.__aexit__(None, None, None)
+            except Exception:
+                pass
+            self._live_cm = None
         if self._session is not None:
-            close = getattr(self._session, "__aexit__", None)
+            close = getattr(self._session, "close", None)
             if close is not None:
                 try:
-                    await close(None, None, None)
-                except Exception:
-                    pass
-            else:
-                try:
-                    await self._session.close()
+                    await close()
                 except Exception:
                     pass
             self._session = None
@@ -278,9 +293,7 @@ class LiveVoiceSession:
             if result.client_action:
                 # Wait for the browser's VERIFIED outcome before telling
                 # the model anything succeeded.
-                print("[adapter] waiting for browser ack", flush=True)
                 outcome = await self._wait_for_browser_ack(request_id, result.client_action)
-                print(f"[adapter] ack outcome: {outcome}", flush=True)
                 if outcome.get("ok"):
                     responses.append({
                         "id": fc_id,
@@ -341,6 +354,22 @@ class LiveVoiceSession:
         try:
             return await asyncio.wait_for(future, timeout=self.ack_timeout_seconds)
         except asyncio.TimeoutError:
+            # The model is told the action failed; record that in the ledger
+            # so a late human ACK cannot become a recorded success.
+            try:
+                with self._db_session_factory() as db:
+                    from app.services.tool_ledger import record_ack
+
+                    record_ack(
+                        db,
+                        case_id=self.case_id,
+                        request_id=request_id,
+                        outcome="failed",
+                        actual={},
+                        error_message="Browser ACK timeout — action not verified",
+                    )
+            except Exception:
+                pass
             return {"ok": False, "error": "Browser ACK timeout — action not verified"}
         finally:
             self._pending_acks.pop(request_id, None)
@@ -348,7 +377,11 @@ class LiveVoiceSession:
     def resolve_ack(self, request_id: str, outcome: dict) -> bool:
         """Record the verified outcome in the durable ledger AND release the
         waiting tool handler. Voice actions live in the same audit trail as
-        typed ones."""
+        typed ones. A late ACK after the wait already timed out resolves
+        nothing and records no success."""
+        future = self._pending_acks.get(request_id)
+        if future is None or future.done():
+            return False  # expired/unknown — never resolve, never record
         with self._db_session_factory() as db:
             from app.services.tool_ledger import record_ack
 
@@ -360,9 +393,6 @@ class LiveVoiceSession:
                 actual=outcome.get("actual") or {},
                 error_message=outcome.get("error"),
             )
-        future = self._pending_acks.get(request_id)
-        if future is None or future.done():
-            return False
         future.set_result(outcome)
         return True
 

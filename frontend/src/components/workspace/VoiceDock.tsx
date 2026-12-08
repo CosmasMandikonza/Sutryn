@@ -16,9 +16,18 @@ interface LogEntry {
   frozenAtMs?: number;
   citations?: { asset_id: string; start_ms: number }[];
   pendingCapture?: boolean;
+  /** Where the client action came from — voice ACKs via the originating
+   * WebSocket session, typed via the HTTP ack endpoint. */
+  origin?: "typed" | "voice";
+  expiresAt?: number;
+  expired?: boolean;
   applied?: boolean;
   appliedDetail?: string;
 }
+
+/** Pending consequential actions expire: the adapter's ACK wait is bounded,
+ * so a late human decision must never produce a side effect. */
+const PENDING_ACK_TTL_MS = 15000;
 
 interface VoiceDockProps {
   caseId: string;
@@ -52,10 +61,20 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
   const [log, setLog] = useState<LogEntry[]>([]);
   const sessionRef = useRef<string>(crypto.randomUUID());
   const logEndRef = useRef<HTMLDivElement>(null);
-
+  // PR #30 review at 0f913bf: identity reads use REFS so the WS message
+  // handler never freezes stale closure values.
+  const assetIdRef = useRef<string | null>(assetId);
+  const playheadMsRef = useRef<number>(playheadMs);
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ block: "nearest" });
-  }, [log]);
+    assetIdRef.current = assetId;
+    playheadMsRef.current = playheadMs;
+  }, [assetId, playheadMs]);
+  // Re-render each second so expired pending confirmations disable visually.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, []);
 
   function pushEntry(entry: Omit<LogEntry, "id" | "at">) {
     setLog((prev) => [
@@ -166,10 +185,12 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
         message: data.message,
         kind: "dispatch",
         requestId: data.request_id,
+        origin: "typed",
         citations: data.client_action?.citations,
         pendingCapture: isCapture,
         frozenAssetId,
         frozenAtMs,
+        expiresAt: isCapture ? Date.now() + PENDING_ACK_TTL_MS : undefined,
       });
 
       if (!isCapture && data.client_action?.action) {
@@ -249,7 +270,18 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
 
   async function confirmCapture(entryId: string) {
     const entry = log.find((en) => en.id === entryId);
-    if (!entry) return;
+    if (!entry || !entry.pendingCapture) return;
+    if (entry.applied !== undefined || entry.expired) return; // once-only, no side effect after expiry
+    if (entry.expiresAt && Date.now() > entry.expiresAt) {
+      updateEntry(entryId, {
+        pendingCapture: false,
+        expired: true,
+        applied: false,
+        kind: "error",
+        appliedDetail: "Confirmation window expired — no capture was made.",
+      });
+      return;
+    }
     updateEntry(entryId, { pendingCapture: false });
     // Consequential effect uses the FROZEN asset/timestamp from request time.
     const result = await onClientAction({
@@ -257,11 +289,52 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
       asset_id: entry.frozenAssetId ?? undefined,
       at_ms: entry.frozenAtMs,
     });
-    if (entry.requestId) await ackOutcome(entry.requestId, result);
+    // ACK routes by ORIGIN: voice → the originating WebSocket session;
+    // typed → the HTTP ack endpoint. Never both for the same request.
+    if (entry.origin === "voice") {
+      if (wsRef.current?.readyState === WebSocket.OPEN && entry.requestId) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: "ack",
+            request_id: entry.requestId,
+            outcome: result.ok ? "applied" : "failed",
+            actual: result.actual ?? {},
+            error_message: result.error ?? null,
+          }),
+        );
+      } else {
+        updateEntry(entryId, { applied: false, kind: "error", appliedDetail: "Voice session closed — the model was already told the action failed." });
+        return;
+      }
+    } else if (entry.requestId) {
+      await ackOutcome(entry.requestId, result);
+    }
     if (result.ok) {
       updateEntry(entryId, { applied: true, kind: "verified", appliedDetail: summarizeActual(result.actual) });
     } else {
       updateEntry(entryId, { applied: false, kind: "error", appliedDetail: result.error });
+    }
+  }
+
+  async function cancelCapture(entryId: string) {
+    const entry = log.find((en) => en.id === entryId);
+    if (!entry || !entry.pendingCapture || entry.applied !== undefined || entry.expired) return;
+    updateEntry(entryId, { pendingCapture: false, applied: false, kind: "error", appliedDetail: "Cancelled by reviewer — no capture was made." });
+    const fail = { ok: false as const, error: "Cancelled by reviewer" };
+    if (entry.origin === "voice") {
+      if (wsRef.current?.readyState === WebSocket.OPEN && entry.requestId) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: "ack",
+            request_id: entry.requestId,
+            outcome: "failed",
+            actual: {},
+            error_message: "Cancelled by reviewer",
+          }),
+        );
+      }
+    } else if (entry.requestId) {
+      await ackOutcome(entry.requestId, fail);
     }
   }
 
@@ -361,9 +434,10 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
         const action = (msg.client_action ?? {}) as { action: string } & Record<string, unknown>;
         if (action.action === "capture_source_frame") {
           // Consequential: identical to the typed flow — freeze the CURRENT
-          // source identity at request time and require an explicit human
-          // confirmation. Nothing persists, and no ACK is sent, until the
-          // user decides. Model-supplied asset/time hints are ignored.
+          // source identity at request receipt (from refs, not stale
+          // closures) and require an explicit human confirmation. Nothing
+          // persists, and no ACK is sent, until the user decides.
+          // Model-supplied asset/time hints are ignored.
           pushEntry({
             command: "",
             tool: "capture_source_frame",
@@ -371,9 +445,11 @@ export function VoiceDock({ caseId, assetId, playheadMs, onClientAction, onOpenR
             message: "Voice requested a capture — awaiting explicit confirmation.",
             kind: "dispatch",
             requestId,
-            frozenAssetId: assetId,
-            frozenAtMs: Math.round(playheadMs),
+            origin: "voice",
+            frozenAssetId: assetIdRef.current,
+            frozenAtMs: Math.round(playheadMsRef.current),
             pendingCapture: true,
+            expiresAt: Date.now() + PENDING_ACK_TTL_MS,
           });
           return;
         }
@@ -701,18 +777,27 @@ registerProcessor("pcm16-tap", PCM16Tap);`;
                 </div>
               )}
               {en.pendingCapture && (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
                     onClick={() => confirmCapture(en.id)}
-                    className="text-xs px-2.5 py-0.5 rounded-md cursor-pointer transition-colors hover:bg-[#1a3a2a] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                    disabled={!!en.expiresAt && Date.now() > en.expiresAt}
+                    className="text-xs px-2.5 py-0.5 rounded-md cursor-pointer transition-colors hover:bg-[#1a3a2a] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
                     style={{ background: "rgba(16,185,129,0.14)", border: "1px solid rgba(16,185,129,0.30)", color: "#6EE7B7", fontWeight: 500 }}
                   >
                     Confirm capture at {(en.frozenAtMs ?? playheadMs) / 1000}s
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => cancelCapture(en.id)}
+                    className="text-xs px-2.5 py-0.5 rounded-md cursor-pointer transition-colors hover:bg-[#3a1a1a] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                    style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary)" }}
+                  >
+                    Cancel
+                  </button>
                   <span className="text-[11px]" style={{ color: "var(--rad-ink-muted)" }}>
-                    Consequential action — nothing is captured until you confirm; the originally requested
-                    recording and timestamp are preserved.
+                    {en.origin === "voice" ? "Voice-requested — " : "Consequential action — "}nothing is captured
+                    until you confirm; the requested recording and timestamp stay frozen.
                   </span>
                 </div>
               )}

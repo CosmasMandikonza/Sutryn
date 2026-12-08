@@ -4,11 +4,31 @@
 
 ## Diagnosis
 
-GitHub's UI reports PR #30 as **not mergeable**. API state (checked 2026-12-08):
+GitHub's UI/connector reports PR #30 as **not mergeable**. REST API state on
+head `0f913bf` (re-verified 2026-12-08 after the review's discrepancy report):
+
+- `GET /pulls/30` → `mergeable: true`, `mergeable_state: clean`, base
+  `feat/sut-08-09-temporal-anatomy` at `510c343` (unmoved), base branch
+  `protected: false`.
+- `GET /compare/main...head` → ahead 29, behind 0 (no conflicts).
+
+The connector's `mergeable: false` therefore contradicts the REST API at
+the current SHA. Known causes for such a mismatch: the GraphQL `mergeable`
+field returns `UNKNOWN` while GitHub recomputes (connectors sometimes
+coerce UNKNOWN to false), a cached computation from a moment when the base
+branch was being updated, or a different comparison target than the PR's
+configured base. This document records the discrepancy instead of asserting
+either side; re-check with:
+
+```
+curl -s https://api.github.com/repos/CosmasMandikonza/Sutryn/pulls/30 | jq '{mergeable, mergeable_state}'
+```
+
+Original diagnosis (checked 2026-12-08 at `ac083bc`, unchanged in substance):
 
 - `mergeable: true`, `mergeable_state: clean` — **there are no file conflicts** with the configured base branch.
 - Comparison `main...feat/sut-10-12-intelligence-frontend`: **ahead 29, behind 0** — `main` has not moved since the stack diverged, so there is nothing to conflict against.
-- The blocker is the **stack**: PR #30 targets PR #28's branch (`feat/sut-08-09-temporal-anatomy`). GitHub will not merge #30 until its base branch itself merges (#28 → then #27/#26/#25/#24/#23/#22/#21/#20/#19 in the accepted stacking order). "Not mergeable" is therefore a **dependency constraint, not a content conflict**.
+- The blocker is the **stack**: PR #30 targets PR #28's branch (`feat/sut-08-09-temporal-anatomy`). GitHub will not merge #30 until its base branch itself merges (#28 → then #26/#25/#24/#23/#22/#21/#20/#19 in the accepted stacking order; #27 was closed as superseded). "Not mergeable" is therefore a **dependency constraint, not a content conflict**.
 
 ## Non-destructive reconciliation options (founder-controlled; no auto-merge)
 

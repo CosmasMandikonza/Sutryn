@@ -97,11 +97,15 @@ class ToolRequestLedger(SQLModel, table=True):
     session_id: str = "typed"
     tool_name: str
     frozen_params_json: str = "{}"
-    # dispatched | applied | failed
+    # dispatched | applied | failed | expired
     status: str = Field(default="dispatched", index=True)
     # ACTUAL observed outcome reported by the frontend after applying the
     # client action (e.g. actual playhead, actual playback state, capture id)
     outcome_json: Optional[str] = Field(default=None)
+    # Confirmation window: an 'applied' ACK after this instant is EXPIRED —
+    # the model has already been told the action failed, so no side effect
+    # may be recorded as success (PR #30 review at 0f913bf).
+    expires_at: Optional[datetime] = Field(default=None)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 
