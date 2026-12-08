@@ -15,6 +15,12 @@ export default defineConfig({
         target: "http://127.0.0.1:8000",
         changeOrigin: true,
       },
+      // Gemini Live voice adapter WebSocket (Issue #8 SS5)
+      "/ws": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+        ws: true,
+      },
     },
   },
 });

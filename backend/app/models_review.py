@@ -78,3 +78,50 @@ class SourceCapture(SQLModel, table=True):
     actor: str = "local_reviewer"
     note: Optional[str] = None
     created_at: datetime = Field(default_factory=_now)
+
+class ToolRequestLedger(SQLModel, table=True):
+    """
+    Durable, case-bound record of every session tool request (Issue #8 §5).
+
+    Replaces the in-memory replay set: replayed request_ids are rejected
+    across server restarts. The request's case/asset/timestamp are FROZEN at
+    dispatch time — consequential effects (capture) must use the frozen
+    identity, and the browser ACK records the ACTUAL observed outcome here
+    before any voice/typed caller may treat the action as completed.
+    """
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    asset_id: Optional[UUID] = Field(default=None, index=True)
+    request_id: str = Field(index=True)
+    session_id: str = "typed"
+    tool_name: str
+    frozen_params_json: str = "{}"
+    # dispatched | applied | failed | expired
+    status: str = Field(default="dispatched", index=True)
+    # ACTUAL observed outcome reported by the frontend after applying the
+    # client action (e.g. actual playhead, actual playback state, capture id)
+    outcome_json: Optional[str] = Field(default=None)
+    # Confirmation window: an 'applied' ACK after this instant is EXPIRED —
+    # the model has already been told the action failed, so no side effect
+    # may be recorded as success (PR #30 review at 0f913bf).
+    expires_at: Optional[datetime] = Field(default=None)
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+
+class SessionReportRevision(SQLModel, table=True):
+    """
+    Immutable saved snapshot of a session report draft (PR #30 review P1).
+
+    Each save freezes the FULL draft payload (findings with provenance,
+    captures, decisions, checkpoints, hashes, disclaimer) under a monotonic
+    per-case revision_no. Saved revisions are never mutated; later edits or
+    new evidence produce NEW revisions.
+    """
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(foreign_key="case.id", index=True)
+    revision_no: int = Field(index=True)
+    snapshot_json: str
+    actor: str = "local_reviewer"
+    created_at: datetime = Field(default_factory=_now)

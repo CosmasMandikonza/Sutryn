@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
+  Camera,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -12,11 +13,19 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Clock,
+  CheckCircle2,
+  ClipboardList,
+  FileText,
   Upload,
   X,
 } from "lucide-react";
 import { HaloSegmented } from "../components/ui/halo-segmented";
 import { AnatomyStage } from "../components/workspace/AnatomyStage";
+import { BriefingDrawer } from "../components/workspace/BriefingDrawer";
+import { ReportDrawer } from "../components/workspace/ReportDrawer";
+import { VoiceDock } from "../components/workspace/VoiceDock";
+import { ReviewCheckpoints } from "../components/workspace/ReviewCheckpoints";
 import {
   PrecisionVideoStage,
   type PlaybackTelemetry,
@@ -30,7 +39,7 @@ import type {
   MemorySearchMode,
 } from "../lib/types";
 
-type InspectorTab = "evidence" | "frames" | "media" | "anatomy";
+type InspectorTab = "context" | "evidence" | "anatomy" | "review" | "frames" | "media";
 
 interface SelectedMoment {
   key: string;
@@ -40,6 +49,7 @@ interface SelectedMoment {
   endMs: number;
   summary: string;
   modelGenerated: boolean;
+  evidenceKind: string | null;
   provider: string;
   uncertaintyNote: string;
   artifactUrl: string | null;
@@ -84,13 +94,40 @@ export function WorkspacePage() {
   const [anatomyManifest, setAnatomyManifest] = useState<AnatomyAssetManifest | null>(null);
   const [anatomyError, setAnatomyError] = useState<string | null>(null);
   const [playheadMs, setPlayheadMs] = useState(0);
+  const [contextState, setContextState] = useState<{
+    activity: string;
+    confidence: string;
+    reason: string;
+    interval_start_ms: number | null;
+    interval_end_ms: number | null;
+    supporting_count: number;
+    evidence_kinds?: string[];
+    qa_fixture_support?: boolean;
+    observation?: {
+      description: string;
+      visibility: string;
+      provider: string;
+      model?: string | null;
+      uncertainty_note?: string | null;
+      evidence_kind?: string | null;
+    } | null;
+  } | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const [lastCapture, setLastCapture] = useState<{ at_ms: number; image_url: string } | null>(null);
   const [selectedMoment, setSelectedMoment] = useState<SelectedMoment | null>(null);
   const [profileId, setProfileId] = useState("generic_simulation");
   const [playback, setPlayback] = useState<PlaybackTelemetry>({ status: "loading", error: null });
   // Null = auto (expanded normally, auto-collapsed when search results are active)
   const [filmstripManualOpen, setFilmstripManualOpen] = useState<boolean | null>(null);
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [playbackCommand, setPlaybackCommand] = useState<{ state: "playing" | "paused"; seq: number } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ structureId: string; seq: number } | null>(null);
 
+  const playbackStateRef = useRef<PlaybackTelemetry>({ status: "loading", error: null });
   const handlePlaybackChange = useCallback((next: PlaybackTelemetry) => {
+    playbackStateRef.current = next;
     setPlayback(next);
   }, []);
 
@@ -138,6 +175,195 @@ export function WorkspacePage() {
     ws.activeAsset?.source_attribution ||
     ws.activeAsset?.source_license ||
     ws.activeAsset?.source_notes
+  );
+
+  // Fetch procedural context at playhead (bounded, stale-guarded)
+  useEffect(() => {
+    if (!caseId || !ws.activeAsset || ws.activeAsset.status === "failed") return;
+    const aid = ws.activeAsset.id;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`/api/cases/${caseId}/assets/${aid}/context?at_ms=${Math.round(playheadMs)}`, {
+        signal: controller.signal,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => { if (!cancelled && data) setContextState(data); })
+        .catch(() => {});
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
+  }, [caseId, ws.activeAsset?.id, playheadMs]);
+
+  // Capture with FROZEN identity: the asset/timestamp requested by the tool
+  // are the ones persisted - never the playhead at confirmation time.
+  const captureAt = useCallback(
+    async (assetId: string, atMs: number): Promise<{ id: string; at_ms: number; asset_id: string }> => {
+      setCapturing(true);
+      setCaptureError(null);
+      try {
+        const res = await fetch(`/api/cases/${caseId}/captures`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ asset_id: assetId, at_ms: Math.round(atMs), note: `Captured at ${formatShortTime(atMs)} during review` }),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body?.detail?.message ?? `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        setLastCapture({ at_ms: data.at_ms, image_url: data.image_url });
+        return data;
+      } finally {
+        setCapturing(false);
+      }
+    },
+    [caseId],
+  );
+
+  const handleCaptureFrame = useCallback(async () => {
+    const currentAsset = ws.activeAsset;
+    if (!currentAsset || currentAsset.status !== "ready") return;
+    try {
+      await captureAt(currentAsset.id, Math.round(playheadMs));
+    } catch (err: unknown) {
+      setCaptureError((err as Error).message ?? "Capture failed");
+    }
+  }, [ws.activeAsset, playheadMs, captureAt]);
+
+  // ---------------------------------------------------------------------------
+  // Tool ACK plumbing (Issue #8 SS5 / PR #30 review): a tool action is only
+  // "applied" when the ACTUAL player/anatomy state confirms the effect -
+  // never because the server dispatched it.
+  // ---------------------------------------------------------------------------
+  const seekAckRef = useRef<((actualMs: number) => void) | null>(null);
+  const anatomySelectionRef = useRef<string | null>(null);
+
+  const handleStageSeeked = useCallback((actualMs: number) => {
+    const resolve = seekAckRef.current;
+    if (resolve) {
+      seekAckRef.current = null;
+      resolve(actualMs);
+    }
+  }, []);
+
+  const handleAnatomySelection = useCallback((structureId: string | null) => {
+    anatomySelectionRef.current = structureId;
+  }, []);
+
+  function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<T>((_, reject) => window.setTimeout(() => reject(new Error(message)), ms)),
+    ]);
+  }
+
+  function waitForSeeked(): Promise<number> {
+    return new Promise<number>((resolve) => {
+      seekAckRef.current = resolve;
+    });
+  }
+
+  function waitForPlayback(): Promise<PlaybackTelemetry> {
+    return new Promise<PlaybackTelemetry>((resolve) => {
+      const started = Date.now();
+      const initial = playbackStateRef.current.status;
+      const timer = window.setInterval(() => {
+        const now = playbackStateRef.current;
+        const changed = now.status !== initial || now.error !== null;
+        if (changed || Date.now() - started > 4000) {
+          window.clearInterval(timer);
+          resolve(now);
+        }
+      }, 120);
+    });
+  }
+
+  type ToolApplyResult = { ok: boolean; actual?: Record<string, unknown>; error?: string };
+
+  const handleToolClientAction = useCallback(
+    async (action: { action: string } & Record<string, unknown>): Promise<ToolApplyResult> => {
+      switch (action.action) {
+        case "set_playback": {
+          const state = action.state === "playing" ? "playing" : "paused";
+          setPlaybackCommand((prev) => ({ state: state as "playing" | "paused", seq: (prev?.seq ?? 0) + 1 }));
+          try {
+            const actual = await withTimeout(waitForPlayback(), 4500, "No playback state change observed");
+            if (actual.error) {
+              return { ok: false, error: `Playback rejected: ${actual.error.headline} - ${actual.error.detail}` };
+            }
+            return { ok: true, actual: { playback_status: actual.status } };
+          } catch (e) {
+            return { ok: false, error: (e as Error).message };
+          }
+        }
+        case "seek":
+        case "seek_and_select": {
+          const targetAsset = typeof action.asset_id === "string" ? action.asset_id : ws.activeAsset?.id;
+          const atMs = typeof action.at_ms === "number" ? action.at_ms : typeof action.start_ms === "number" ? action.start_ms : undefined;
+          if (!targetAsset || atMs === undefined) {
+            return { ok: false, error: "Missing target recording or timestamp" };
+          }
+          if (!ws.assets.some((a) => a.id === targetAsset)) {
+            return { ok: false, error: "Target recording is not part of this case" };
+          }
+          ws.selectCitation(targetAsset, atMs);
+          try {
+            const actualMs = await withTimeout(waitForSeeked(), 4500, "Player did not confirm the seek");
+            if (Math.abs(actualMs - atMs) > 700) {
+              return { ok: false, actual: { requested_ms: atMs, actual_ms: actualMs }, error: `Player applied ${actualMs}ms instead of ${atMs}ms` };
+            }
+            return { ok: true, actual: { asset_id: targetAsset, requested_ms: atMs, actual_ms: actualMs } };
+          } catch (e) {
+            return { ok: false, error: (e as Error).message };
+          }
+        }
+        case "open_anatomy": {
+          setActiveTab("anatomy");
+          return { ok: true, actual: { inspector_tab: "anatomy" } };
+        }
+        case "focus_structure": {
+          const structureId = typeof action.structure_id === "string" ? action.structure_id : "";
+          if (!structureId) return { ok: false, error: "structure_id required" };
+          if (!anatomyManifest) return { ok: false, error: "Anatomy manifest not loaded" };
+          setActiveTab("anatomy");
+          anatomySelectionRef.current = null;
+          setFocusRequest((prev) => ({ structureId, seq: (prev?.seq ?? 0) + 1 }));
+          // The stage validates against actually-loaded geometry and reports
+          // the real selection via handleAnatomySelection.
+          await new Promise((r) => window.setTimeout(r, 400));
+          if (anatomySelectionRef.current === structureId) {
+            return { ok: true, actual: { focused_structure: structureId } };
+          }
+          return {
+            ok: false,
+            actual: { focused_structure: anatomySelectionRef.current },
+            error: `Structure "${structureId}" is not present in the loaded anatomy geometry`,
+          };
+        }
+        case "capture_source_frame": {
+          const assetId = typeof action.asset_id === "string" ? action.asset_id : ws.activeAsset?.id;
+          const atMs = typeof action.at_ms === "number" ? action.at_ms : Math.round(playheadMs);
+          if (!assetId) return { ok: false, error: "No target recording selected" };
+          try {
+            const record = await captureAt(assetId, atMs);
+            const identityHolds = record.asset_id === assetId && record.at_ms === Math.round(atMs);
+            if (!identityHolds) {
+              return { ok: false, actual: record, error: "Persisted capture identity does not match the request" };
+            }
+            return { ok: true, actual: { capture_id: record.id, asset_id: record.asset_id, at_ms: record.at_ms } };
+          } catch (e) {
+            return { ok: false, error: (e as Error).message };
+          }
+        }
+        case "open_report": {
+          setReportOpen(true);
+          return { ok: true, actual: { report_drawer: "opened" } };
+        }
+        default:
+          return { ok: false, error: `No verified application path for action "${action.action}"` };
+      }
+    },
+    [ws.assets, ws.activeAsset?.id, ws.selectCitation, playheadMs, captureAt, anatomyManifest],
   );
 
   if (ws.loadState === "loading") {
@@ -227,6 +453,7 @@ export function WorkspacePage() {
       endMs: hit.end_ms,
       summary: hit.excerpt_text,
       modelGenerated: hit.model_generated,
+      evidenceKind: hit.evidence_kind ?? null,
       provider: hit.provider,
       uncertaintyNote:
         hit.uncertainty_note ??
@@ -249,6 +476,7 @@ export function WorkspacePage() {
       endMs: sc.end_media_time_ms,
       summary: sc.summary,
       modelGenerated: false,
+      evidenceKind: sc.evidence_kind ?? "deterministic",
       provider: sc.provider,
       uncertaintyNote:
         "Deterministic FFmpeg visual shift only — does not identify anatomical structures, surgical phase, or clinical status.",
@@ -308,6 +536,26 @@ export function WorkspacePage() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setBriefingOpen(true)}
+            aria-haspopup="dialog"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+            style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary)" }}
+          >
+            <ClipboardList size={13} style={{ color: "var(--rad-accent-text)" }} />
+            <span className="hidden sm:inline">Briefing</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            aria-haspopup="dialog"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+            style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary)" }}
+          >
+            <FileText size={13} style={{ color: "var(--rad-accent-text)" }} />
+            <span className="hidden sm:inline">Report</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setDiagnosticsOpen((v) => !v)}
             aria-expanded={diagnosticsOpen}
             aria-controls="workspace-diagnostics-bar"
@@ -341,6 +589,17 @@ export function WorkspacePage() {
           </span>
         </div>
       </header>
+
+      {/* VoiceDock — typed tool execution against the allowlisted registry (Issue #11).
+          The Gemini voice adapter is offline in this environment; typed commands hit
+          the identical server tool path. */}
+      <VoiceDock
+        caseId={caseId ?? ""}
+        assetId={ws.activeAsset?.id ?? null}
+        playheadMs={playheadMs}
+        onClientAction={handleToolClientAction}
+        onOpenReport={() => setReportOpen(true)}
+      />
 
       {/* Expandable Technical Diagnostics Disclosure (hidden by default — zero debug clutter) */}
       {diagnosticsOpen && (
@@ -436,12 +695,14 @@ export function WorkspacePage() {
                   title={ws.activeAsset.original_filename}
                   durationHintSeconds={ws.activeAsset.duration_seconds}
                   seekTarget={ws.seekTarget}
+                  playbackCommand={playbackCommand}
                   frameObservations={ws.frameObservations}
                   sceneObservations={ws.sceneObservations}
                   onSeekMs={ws.seekToMs}
                   onSelectScene={handleSceneSelect}
                   onTimeChange={setPlayheadMs}
                   onPlaybackChange={handlePlaybackChange}
+                  onSeekedMs={handleStageSeeked}
                 />
               )}
 
@@ -506,7 +767,31 @@ export function WorkspacePage() {
                   </button>
 
                   {ws.activeAsset.status !== "failed" && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {/* Source frame capture (Issue #10) */}
+                      <button
+                        type="button"
+                        disabled={capturing}
+                        onClick={handleCaptureFrame}
+                        aria-label="Capture source frame at playhead"
+                        className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                        style={{
+                          background: "transparent",
+                          color: "var(--rad-ink-secondary)",
+                          border: "1px solid var(--rad-border)",
+                        }}
+                      >
+                        <Camera size={12} style={{ color: "var(--rad-accent-text)" }} />
+                        <span>{capturing ? "…" : "Capture"}</span>
+                      </button>
+                      {captureError && (
+                        <span className="text-xs" style={{ color: "#FCA5A5" }}>{captureError}</span>
+                      )}
+                      {lastCapture && !captureError && (
+                        <span className="text-xs" style={{ color: "var(--rad-accent-text)" }}>
+                          ✓ {formatShortTime(lastCapture.at_ms)} saved
+                        </span>
+                      )}
                       {/* Explicit procedure-profile selection (contract corr. 1) */}
                       <select
                         value={profileId}
@@ -665,29 +950,20 @@ export function WorkspacePage() {
               ariaLabel="Inspector view"
               items={[
                 {
+                  value: "context",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Clock size={13} />
+                      <span className="hidden sm:inline">Context</span>
+                    </span>
+                  ),
+                },
+                {
                   value: "evidence",
                   label: (
                     <span className="inline-flex items-center gap-1.5">
                       <Search size={13} />
-                      <span>Evidence</span>
-                    </span>
-                  ),
-                },
-                {
-                  value: "frames",
-                  label: (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Layers size={13} />
-                      <span>Frames</span>
-                    </span>
-                  ),
-                },
-                {
-                  value: "media",
-                  label: (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Film size={13} />
-                      <span>Media ({ws.assets.length})</span>
+                      <span className="hidden sm:inline">Evidence</span>
                     </span>
                   ),
                 },
@@ -700,12 +976,138 @@ export function WorkspacePage() {
                     </span>
                   ),
                 },
+                {
+                  value: "review",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 size={13} />
+                      <span className="hidden xl:inline">Review</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "frames",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Layers size={13} />
+                      <span className="hidden sm:inline">Frames</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "media",
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Film size={13} />
+                      <span className="hidden sm:inline">Media</span>
+                    </span>
+                  ),
+                },
               ]}
             />
           </div>
 
           {/* Inspector Scroll Body */}
           <div className="flex-1 md:overflow-y-auto px-4 py-4 flex flex-col gap-4 min-h-0">
+            {/* TAB 0: PROCEDURAL CONTEXT (Issue #8) */}
+            {activeTab === "context" && ws.activeAsset && (
+              <div className="flex flex-col gap-3">
+                {contextState ? (
+                  <div className="rounded-xl p-4 flex flex-col gap-3" style={{ background: "var(--rad-surface-elevated)", border: "1px solid var(--rad-border-strong)" }}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold" style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}>
+                        {formatShortTime(playheadMs)}
+                      </span>
+                      <span className="text-xs font-medium px-2.5 py-0.5 rounded-full" style={{
+                        background: contextState.confidence === "derived" ? "var(--rad-accent-soft)" : "rgba(127,161,176,0.14)",
+                        color: contextState.confidence === "derived" ? "var(--rad-accent-text)" : "var(--rad-ink-secondary)",
+                      }}>
+                        {contextState.activity}
+                      </span>
+                    </div>
+                    <p className="text-[13px] leading-relaxed m-0" style={{ color: "var(--rad-ink-secondary)" }}>
+                      {contextState.reason}
+                    </p>
+                    {contextState.supporting_count > 0 && (
+                      <div className="flex flex-col gap-1.5">
+                        <div className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
+                          {contextState.supporting_count} supporting observation{contextState.supporting_count === 1 ? "" : "s"}
+                        </div>
+                        {contextState.evidence_kinds && contextState.evidence_kinds.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {Array.from(new Set(contextState.evidence_kinds)).map((k) => (
+                              <span
+                                key={k}
+                                className="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                                style={{
+                                  background:
+                                    k === "qa_fixture"
+                                      ? "rgba(239, 169, 68, 0.16)"
+                                      : k === "live_model"
+                                        ? "var(--rad-accent-soft)"
+                                        : "rgba(127, 161, 176, 0.16)",
+                                  color:
+                                    k === "qa_fixture"
+                                      ? "#FBD38D"
+                                      : k === "live_model"
+                                        ? "var(--rad-accent-text)"
+                                        : "var(--rad-ink-secondary)",
+                                }}
+                                title={
+                                  k === "qa_fixture"
+                                    ? "Local test-double output — NOT AI evidence"
+                                    : k === "live_model"
+                                      ? "Produced by a configured live provider call"
+                                      : k === "deterministic"
+                                        ? "Local FFmpeg pixel/audio analysis"
+                                        : "Reviewer-entered"
+                                }
+                              >
+                                {k === "qa_fixture"
+                                  ? "QA FIXTURE — not AI evidence"
+                                  : k === "live_model"
+                                    ? "Live model observation"
+                                    : k === "deterministic"
+                                      ? "Deterministic pixel/audio event"
+                                      : "Human"}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {contextState.observation?.uncertainty_note && (
+                          <div className="text-[11px] leading-relaxed" style={{ color: "var(--rad-ink-muted)" }}>
+                            {contextState.observation.uncertainty_note}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-xl px-4 py-4 text-sm" style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-ink-muted)" }}>
+                    {ws.latestJob?.mode === "temporal"
+                      ? "No validated context state at this playhead position."
+                      : "Run temporal analysis to generate procedural context."}
+                  </div>
+                )}
+                {ws.latestJob && (
+                  <div className="text-xs px-1 tabular-nums" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
+                    Coverage: {ws.latestJob.coverage_status} · {ws.latestJob.windows_completed}/{ws.latestJob.windows_total} windows
+                  </div>
+                )}
+                {ws.latestJob?.ai_inference_status === "not_configured" && (
+                  <p className="m-0 text-[13px] flex items-start gap-2" style={{ color: "var(--rad-ink-muted)" }}>
+                    <Info size={13} className="shrink-0 mt-0.5" style={{ color: "var(--rad-accent)" }} />
+                    AI visual inference is offline. Context shows deterministic visual shifts only.
+                  </p>
+                )}
+              </div>
+            )}
+            {activeTab === "context" && !ws.activeAsset && (
+              <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
+                Select a recording to view procedural context.
+              </p>
+            )}
+
             {/* TAB 1: EVIDENCE & CASE SEARCH */}
             {activeTab === "evidence" && (
               <>
@@ -844,17 +1246,31 @@ export function WorkspacePage() {
                       <span
                         className="text-xs font-medium px-2.5 py-0.5 rounded-full"
                         style={{
-                          background: selectedMoment.modelGenerated
-                            ? "var(--rad-accent-soft)"
-                            : "rgba(127, 161, 176, 0.16)",
-                          color: selectedMoment.modelGenerated
-                            ? "var(--rad-accent-text)"
-                            : "var(--rad-ink-secondary)",
+                          background:
+                            selectedMoment.evidenceKind === "qa_fixture"
+                              ? "rgba(239, 169, 68, 0.16)"
+                              : selectedMoment.evidenceKind === "deterministic"
+                                ? "rgba(127, 161, 176, 0.16)"
+                                : selectedMoment.modelGenerated
+                                  ? "var(--rad-accent-soft)"
+                                  : "rgba(127, 161, 176, 0.16)",
+                          color:
+                            selectedMoment.evidenceKind === "qa_fixture"
+                              ? "#FBD38D"
+                              : selectedMoment.evidenceKind === "deterministic"
+                                ? "var(--rad-ink-secondary)"
+                                : selectedMoment.modelGenerated
+                                  ? "var(--rad-accent-text)"
+                                  : "var(--rad-ink-secondary)",
                         }}
                       >
-                        {selectedMoment.modelGenerated
-                          ? `AI · ${selectedMoment.provider}`
-                          : "Pixel transition"}
+                        {selectedMoment.evidenceKind === "qa_fixture"
+                          ? "QA FIXTURE — not AI evidence"
+                          : selectedMoment.evidenceKind === "deterministic"
+                            ? "Pixel transition"
+                            : selectedMoment.modelGenerated
+                              ? `AI · ${selectedMoment.provider}`
+                              : "Pixel transition"}
                       </span>
                     </div>
 
@@ -1039,6 +1455,36 @@ export function WorkspacePage() {
                   </div>
                 )}
               </>
+            )}
+
+
+            {/* TAB: REVIEW (Issues #10/#12) */}
+            {activeTab === "review" && (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium" style={{ color: "var(--rad-ink-secondary)" }}>
+                    Educator-defined review checkpoints
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      fetch(`/api/cases/${caseId}/checkpoints/generate`, { method: "POST" })
+                        .then((r) => r.json())
+                        .then(() => ws.reloadCase());
+                    }}
+                    className="text-xs font-medium cursor-pointer bg-transparent border-0 p-0 hover:underline"
+                    style={{ color: "var(--rad-accent-text)" }}
+                  >
+                    Generate from analysis
+                  </button>
+                </div>
+                <ReviewCheckpoints
+                  caseId={caseId!}
+                  onSelectCitation={ws.selectCitation}
+                  playheadMs={playheadMs}
+                  activeAssetId={ws.activeAsset?.id ?? null}
+                />
+              </div>
             )}
 
             {/* TAB 2: SOURCE-TIMED FRAMES */}
@@ -1327,7 +1773,11 @@ export function WorkspacePage() {
                   </div>
                 )}
                 {anatomyManifest ? (
-                  <AnatomyStage manifest={anatomyManifest} />
+                  <AnatomyStage
+                    manifest={anatomyManifest}
+                    focusRequest={focusRequest}
+                    onSelectionChange={handleAnatomySelection}
+                  />
                 ) : (
                   !anatomyError && (
                     <p className="text-sm m-0" style={{ color: "var(--rad-ink-muted)" }}>
@@ -1340,6 +1790,15 @@ export function WorkspacePage() {
           </div>
         </aside>
       </div>
+
+      {/* Briefing + Report drawers (Issue #12) */}
+      <BriefingDrawer caseId={caseId ?? ""} open={briefingOpen} onClose={() => setBriefingOpen(false)} />
+      <ReportDrawer
+        caseId={caseId ?? ""}
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        onSelectCitation={ws.selectCitation}
+      />
     </div>
   );
 }

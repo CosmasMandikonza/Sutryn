@@ -410,6 +410,7 @@ def _load_temporal_context(
                 "uncertainty_note": o.uncertainty_note,
                 "provider": o.provider,
                 "model": o.model,
+                "evidence_kind": o.evidence_kind,
             }
             for o in obs_rows
         ]
@@ -487,10 +488,16 @@ def get_context_at(
         )
 
     obs_read: Optional[ContextObservationRead] = None
+    evidence_kinds: list[str] = []
     if state["supporting_observation_ids"]:
-        first_id = UUID(state["supporting_observation_ids"][0])
-        o = session.get(TemporalObservation, first_id)
-        if o:
+        # PR #30 P0: provenance of EVERY supporting observation, not just the first.
+        supporting = [
+            session.get(TemporalObservation, UUID(x)) for x in state["supporting_observation_ids"]
+        ]
+        supporting = [o for o in supporting if o is not None]
+        evidence_kinds = [o.evidence_kind or "qa_fixture" for o in supporting]
+        if supporting:
+            o = supporting[0]
             obs_read = ContextObservationRead(
                 id=o.id,
                 start_ms=o.start_ms,
@@ -501,7 +508,10 @@ def get_context_at(
                 uncertainty_note=o.uncertainty_note,
                 provider=o.provider,
                 model=o.model,
+                evidence_kind=o.evidence_kind,
             )
+
+    from app.evidence import EVIDENCE_QA_FIXTURE
 
     return ContextAtResponse(
         case_id=case_id,
@@ -518,6 +528,8 @@ def get_context_at(
         profile_version=profile.version,
         derived_from="historical_observations_only",
         observation=obs_read,
+        evidence_kinds=evidence_kinds,
+        qa_fixture_support=bool(evidence_kinds) and all(k == EVIDENCE_QA_FIXTURE for k in evidence_kinds),
     )
 
 
@@ -573,6 +585,7 @@ def get_context_timeline(
                 uncertainty_note=o.get("uncertainty_note"),
                 provider=o["provider"],
                 model=o.get("model"),
+                evidence_kind=o.get("evidence_kind"),
             )
             for o in observations
         ],

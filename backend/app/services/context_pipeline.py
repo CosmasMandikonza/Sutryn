@@ -32,6 +32,7 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from app.config import get_settings
+from app.evidence import classify_provider, kind_is_model
 from app.models import (
     ContextCorrection,
     ContextStateSnapshot,
@@ -557,6 +558,7 @@ def run_temporal_pipeline(
                         activity_candidate=draft.activity_candidate,
                         provider=result.provider,
                         model=result.model_name,
+                        evidence_kind=result.evidence_kind or classify_provider(result.provider),
                         source_sha256=sha,
                         prompt_version=TEMPORAL_PROMPT_VERSION,
                         processing_version=TEMPORAL_PROCESSING_VERSION,
@@ -740,9 +742,13 @@ def _sync_media_observations(
 
         instruments = json.loads(o.visible_instruments_json or "[]")
         actions = json.loads(o.visible_actions_json or "[]")
+        kind = o.evidence_kind or classify_provider(o.provider)
         metadata = {
             "model": o.model,
-            "model_generated": True,
+            # PR #30 P0: mirrors of QA-fixture/deterministic rows are NOT
+            # model-generated evidence. Only provably live provider output is.
+            "model_generated": kind_is_model(kind),
+            "evidence_kind": kind,
             "visibility": o.visibility,
             "visible_instruments": instruments,
             "visible_actions": actions,
@@ -763,6 +769,7 @@ def _sync_media_observations(
             match.end_media_time_ms = o.end_ms
             match.summary = o.description
             match.provider = o.provider
+            match.evidence_kind = kind
             match.metadata_json = json.dumps(metadata)
             match.received_at = _now()
             session.add(match)
@@ -777,6 +784,7 @@ def _sync_media_observations(
                 end_media_time_ms=o.end_ms,
                 received_at=_now(),
                 provider=o.provider,
+                evidence_kind=kind,
                 summary=o.description,
                 metadata_json=json.dumps(metadata),
             )

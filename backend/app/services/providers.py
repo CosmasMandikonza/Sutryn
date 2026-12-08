@@ -75,6 +75,9 @@ class InferenceResult:
     status: Literal["completed", "partial", "not_configured", "unavailable", "failed", "skipped"]
     message: str
     model_name: str | None = None
+    # Stamped by the provider AT THE EXECUTION BOUNDARY (live_or_fixture):
+    # injected test doubles are ALWAYS qa_fixture, even when credentials exist.
+    evidence_kind: str | None = None
     observations: list[InferenceObservation] = field(default_factory=list)
 
 
@@ -94,6 +97,8 @@ class WindowInferenceResult:
     status: Literal["completed", "failed", "not_configured", "unavailable", "skipped"]
     message: str
     model_name: str | None = None
+    # Stamped at the execution boundary — see InferenceResult.evidence_kind.
+    evidence_kind: str | None = None
     observations: list["TemporalObservationDraft"] = field(default_factory=list)
     validation_notes: list[str] = field(default_factory=list)
 
@@ -227,6 +232,9 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
         self._max_retries = max_retries
         self._retry_backoff_seconds = retry_backoff_seconds
         self._client_factory = client_factory
+        # PR #30 P0-1: provenance is decided HERE, at the provider boundary.
+        # An injected SDK factory is a test double regardless of credentials.
+        self._injected_client = client_factory is not None
 
     @property
     def name(self) -> str:
@@ -234,6 +242,17 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
     def is_configured(self) -> bool:
         return bool(get_settings().gemini_api_key.strip())
+
+    def evidence_kind(self) -> str:
+        """Stamp applied to every result this instance produces. ONLY a real
+        SDK client (no injected factory) with configured credentials counts as
+        live — an API key alone never proves live inference."""
+        from app.evidence import live_or_fixture
+
+        return live_or_fixture(
+            injected_client=self._injected_client,
+            key_configured=self.is_configured(),
+        )
 
     def _call_with_retry(self, client: Any, model_name: str, contents: list[Any], types_mod: Any) -> str:
         last_err: Exception | None = None
@@ -265,6 +284,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
         if not api_key and self._client_factory is None:
             return InferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="not_configured",
@@ -279,6 +299,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
             from google.genai import types  # type: ignore[import-not-found]
         except ImportError:
             return InferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="unavailable",
@@ -290,6 +311,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
         if not frames:
             return InferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="skipped",
@@ -441,6 +463,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
         suffix = f" ({len(errors)} request(s) failed/invalid)" if errors else ""
         first_error = f" First error: {errors[0]}" if errors else ""
         return InferenceResult(
+            evidence_kind=self.evidence_kind(),
             provider=self.name,
             model_name=model_name,
             status=status,
@@ -473,6 +496,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
         if not api_key and self._client_factory is None:
             return WindowInferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="not_configured",
@@ -484,6 +508,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
             from google.genai import types  # type: ignore[import-not-found]
         except ImportError:
             return WindowInferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="unavailable",
@@ -492,6 +517,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
         if len(clip_media_bytes) > _MAX_WINDOW_INLINE_BYTES:
             return WindowInferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="failed",
@@ -526,6 +552,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
             raw_text = self._call_with_retry(client, model_name, contents, types)
         except Exception as exc:
             return WindowInferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="failed",
@@ -534,6 +561,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
         if not raw_text:
             return WindowInferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="failed",
@@ -545,6 +573,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
             parsed = json.loads(raw_text)
         except json.JSONDecodeError as exc:
             return WindowInferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="failed",
@@ -553,6 +582,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
         if not isinstance(parsed, dict) or not isinstance(parsed.get("observations"), list):
             return WindowInferenceResult(
+                evidence_kind=self.evidence_kind(),
                 provider=self.name,
                 model_name=model_name,
                 status="failed",
@@ -608,6 +638,7 @@ class GeminiMultimodalProvider(MultimodalInferenceProvider):
 
         note = f"; {len(validation_notes)} observation(s) rejected during schema validation" if validation_notes else ""
         return WindowInferenceResult(
+            evidence_kind=self.evidence_kind(),
             provider=self.name,
             model_name=model_name,
             status="completed",

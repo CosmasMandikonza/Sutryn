@@ -207,6 +207,8 @@ class MemoryCitationRead(BaseModel):
     provider: str
     model_metadata: str
     model_generated: bool
+    # live_model | deterministic | human | qa_fixture (app.evidence)
+    evidence_kind: Optional[str] = None
     uncertainty_note: Optional[str] = None
     artifact_url: Optional[str] = None
     recording_filename: Optional[str] = None
@@ -232,6 +234,8 @@ class MemoryIndexStatusRead(BaseModel):
     indexed_asset_ids: list[UUID]
     indexed_document_count: int
     ai_observations_count: int
+    qa_fixture_count: int = 0
+    unverified_count: int = 0
     deterministic_events_count: int
     videodb_configured: bool
     gemini_configured: bool
@@ -289,6 +293,7 @@ class ContextObservationRead(BaseModel):
     uncertainty_note: Optional[str] = None
     provider: str
     model: Optional[str] = None
+    evidence_kind: Optional[str] = None
 
 
 class ContextWindowRead(BaseModel):
@@ -318,6 +323,9 @@ class ContextAtResponse(BaseModel):
     profile_version: str
     derived_from: str  # "historical_observations_only" | "full_timeline"
     observation: Optional[ContextObservationRead] = None
+    # Provenance of the supporting observations backing this state (PR #30 P0)
+    evidence_kinds: list[str] = []
+    qa_fixture_support: bool = False
 
 
 class ContextTimelineResponse(BaseModel):

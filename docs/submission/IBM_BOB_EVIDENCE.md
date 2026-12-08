@@ -4,6 +4,20 @@
 
 ---
 
+## 0. Verification Status of This Document (added 2026-12-08)
+
+This document records **founder-reported** tool usage per milestone; the
+per-commit table below is accurate as a record of **which work happened
+when** (git history is the verifiable part). Git history alone cannot
+prove which AI tool produced any given commit. The characterization of
+IBM Bob's role is therefore founder-reported context, not a
+repository-established fact, and the question of whether the Bob trial +
+Z.ai continuation satisfies the challenge's primary-tool rule remains an
+**open organizer question** (SUBMISSION_CHECKLIST item 6). No statement in
+this document should be read as claiming organizer confirmation.
+
+---
+
 ## 1. Exact Git & PR Attribution Timeline
 
 | Stage | Commit / PR | Primary Tool Used | Concrete Technical Work Delivered |

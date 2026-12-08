@@ -23,6 +23,7 @@ from app.api.review import router as review_router
 from app.api.session import router as session_router
 from app.api.processing import router as processing_router
 from app.api.upload import router as upload_router
+from app.api.voice import router as voice_router
 from app.config import get_settings
 from app.db import create_db_and_tables
 from app.services.storage import get_absolute_path
@@ -64,6 +65,7 @@ def create_app() -> FastAPI:
     app.include_router(memory_router, prefix="/api")
     app.include_router(session_router, prefix="/api")
     app.include_router(review_router, prefix="/api")
+    app.include_router(voice_router)  # WebSocket: /ws/cases/{case_id}/voice
 
     # Media streaming: serve stored video files and derived preprocessing artifacts
     # (extracted JPEG frames, PCM WAV audio) via range-request capable endpoint.

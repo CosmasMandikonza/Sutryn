@@ -20,12 +20,17 @@ interface PrecisionVideoStageProps {
   title: string;
   durationHintSeconds: number | null;
   seekTarget: { timeSeconds: number; seq: number } | null;
+  /** Seq-based command channel for tool execution (VoiceDock / session tools). */
+  playbackCommand?: { state: "playing" | "paused"; seq: number } | null;
   frameObservations: MediaObservation[];
   sceneObservations: MediaObservation[];
   onSeekMs: (ms: number) => void;
   onSelectScene?: (scene: MediaObservation) => void;
   onTimeChange?: (currentTimeMs: number) => void;
   onPlaybackChange?: (telemetry: PlaybackTelemetry) => void;
+  /** Fires on the video element's REAL seeked event — distinguishes a
+   * requested seek from the actually-applied playhead (Issue #8 §5 ACK). */
+  onSeekedMs?: (actualMs: number) => void;
 }
 
 function formatTimecode(seconds: number): string {
@@ -40,12 +45,14 @@ export function PrecisionVideoStage({
   title,
   durationHintSeconds,
   seekTarget,
+  playbackCommand,
   frameObservations,
   sceneObservations,
   onSeekMs,
   onSelectScene,
   onTimeChange,
   onPlaybackChange,
+  onSeekedMs,
 }: PrecisionVideoStageProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const pendingSeekRef = useRef<number | null>(null);
@@ -86,6 +93,32 @@ export function PrecisionVideoStage({
     onTimeChange?.(Math.round(clamped * 1000));
     pendingSeekRef.current = null;
   }, [seekTarget, onTimeChange]);
+
+  // Tool-driven playback control (same seq-command idiom as seekTarget).
+  // Autoplay rejection is surfaced through the existing telemetry channel so
+  // the tool ACK reports the ACTUAL outcome, never an assumed success.
+  useEffect(() => {
+    if (!playbackCommand) return;
+    const v = videoRef.current;
+    if (!v) return;
+    if (playbackCommand.state === "playing") {
+      v.play().catch((e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        const info: PlaybackErrorInfo = {
+          kind: "play_rejected",
+          code: v.error?.code ?? null,
+          httpStatus: null,
+          headline: "Playback could not start",
+          detail: msg || "Browser blocked or rejected media playback (autoplay policy).",
+        };
+        setErrorInfo(info);
+        setPlaying(false);
+        onPlaybackChange?.({ status: "error", error: info });
+      });
+    } else {
+      v.pause();
+    }
+  }, [playbackCommand, onPlaybackChange]);
 
   const diagnoseMediaError = useCallback(
     async (videoEl: HTMLVideoElement, expectedSrc: string) => {
@@ -343,6 +376,8 @@ export function PrecisionVideoStage({
             const t = (e.target as HTMLVideoElement).currentTime;
             setCurrentTime(t);
             onTimeChange?.(Math.round(t * 1000));
+            // Tool ACK: report the REAL applied playhead (Issue #8 SS5)
+            onSeekedMs?.(Math.round(t * 1000));
           }}
           onPlay={() => {
             setPlaying(true);

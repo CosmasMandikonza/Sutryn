@@ -58,9 +58,21 @@ export interface ProcessingJob {
   status: "queued" | "running" | "completed" | "partial" | "failed" | "unsupported";
   current_step: string;
   progress_percent: number;
+  mode: "frames" | "temporal";
   sampling_fps: number;
   max_frames: number;
   frames_extracted: number;
+  profile_id: string | null;
+  profile_version: string | null;
+  windows_total: number;
+  windows_completed: number;
+  windows_empty: number;
+  windows_failed: number;
+  coverage_status: string;
+  coverage_note: string | null;
+  source_sha256: string | null;
+  prompt_version: string | null;
+  processing_version: string | null;
   has_audio: boolean | null;
   audio_extracted: boolean;
   audio_url: string | null;
@@ -91,6 +103,8 @@ export interface MediaObservation {
   width: number | null;
   height: number | null;
   provider: string;
+  /** live_model | deterministic | human | qa_fixture (backend app.evidence) */
+  evidence_kind?: string | null;
   summary: string;
   metadata_json: string | null;
   created_at: string;
@@ -109,6 +123,8 @@ export interface MemoryCitation {
   provider: string;
   model_metadata: string;
   model_generated: boolean;
+  /** live_model | deterministic | human | qa_fixture (backend app.evidence) */
+  evidence_kind?: string | null;
   uncertainty_note: string | null;
   artifact_url: string | null;
   recording_filename: string | null;
@@ -147,6 +163,8 @@ export interface MemoryIndexStatus {
   indexed_asset_ids: string[];
   indexed_document_count: number;
   ai_observations_count: number;
+  qa_fixture_count?: number;
+  unverified_count?: number;
   deterministic_events_count: number;
   videodb_configured: boolean;
   gemini_configured: boolean;
