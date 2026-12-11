@@ -70,3 +70,7 @@ Implementation of application code is planned for IBM Bob after meeting prerequi
 - [ORION reference project](https://cloud.google.com/blog/topics/developers-practitioners/winners-and-highlights-of-the-gemini-live-agent-challenge) — study successful real-time voice, VideoDB and anatomy patterns; implementation reuse subject to permitted rights
 
 **What is implemented today?** On branch `feature/sut-04-05-case-upload-foundation` (PR #19): FastAPI + SQLModel SQLite case/asset CRUD, bounded chunked video upload, FFprobe media validation (`media_status` distinct from future `analysis_status`), HTTP 206 byte-range streaming, and React/Vite routes (`/`, `/cases`, `/cases/new`, `/cases/:caseId`). Local simulation-only development server (no authentication — never upload real patient data). Multimodal AI processing (#6) and VideoDB memory search (#7) are not yet implemented. Original Milestone 1 implementation was built with IBM Bob; final PR #19 corrections and browser verification were completed with Z.ai after IBM Bob trial credits ended.
+
+## Local simulation and deployment
+
+Start the complete application with `docker compose up -d --build --wait`, then open `http://127.0.0.1:8080`. The [deployment guide](docs/deployment.md) covers persistence, verification, recovery and the disabled-by-default VM release workflow.
