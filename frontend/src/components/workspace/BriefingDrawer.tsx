@@ -111,8 +111,8 @@ export function BriefingDrawer({
 
   return (
     <DrawerShell
-      title="Simulation Briefing"
-      subtitle="Editable case briefing — entered information only, never generated"
+      title="Session briefing"
+      subtitle="Session objectives and preparation notes — entered by you"
       open={open}
       onClose={onClose}
     >
@@ -135,7 +135,7 @@ export function BriefingDrawer({
           >
             <span className="inline-flex items-center gap-1.5" style={{ color: "var(--rad-ink-secondary)" }}>
               <ClipboardList size={13} style={{ color: "var(--rad-accent-text)" }} />
-              Simulation-only workspace
+              Research & training use
             </span>
             <span style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>{briefing.status}</span>
           </div>
@@ -145,7 +145,7 @@ export function BriefingDrawer({
 
           <label className="flex flex-col gap-1.5">
             <span className="text-[11px] font-medium tracking-wider uppercase" style={{ color: "var(--rad-ink-muted)" }}>
-              Simulation objectives
+              Session objectives
             </span>
             <textarea
               value={objectives}
@@ -164,7 +164,7 @@ export function BriefingDrawer({
 
           <label className="flex flex-col gap-1.5">
             <span className="text-[11px] font-medium tracking-wider uppercase" style={{ color: "var(--rad-ink-muted)" }}>
-              Equipment notes
+              Equipment & preparation
             </span>
             <textarea
               value={equipment}

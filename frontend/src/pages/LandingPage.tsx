@@ -16,8 +16,11 @@ import workspaceMediaImg from "../assets/workspace-media-preview.png";
  *     photograph — blue-gloved hands, instrument, continuous thread;
  *     >= 1920px wide, subject right / negative space left)
  * ------------------------------------------------------------------------ */
-const BRAND_LOGOMARK_SRC: string | null = null; // e.g. new URL("../assets/brand/sutryn-logomark.svg", import.meta.url).href
-const BRAND_HERO_SRC: string | null = null; // e.g. new URL("../assets/brand/campaign-hero.jpg", import.meta.url).href
+import brandLogomark from "../assets/brand/sutryn-logomark.svg";
+import campaignHero from "../assets/brand/campaign-hero.jpg";
+
+const BRAND_LOGOMARK_SRC: string | null = brandLogomark;
+const BRAND_HERO_SRC: string | null = campaignHero;
 
 const FOOTER_DISCLOSURE =
   "For research, education and evaluation. Not intended for clinical decision-making. Do not upload identifiable patient data.";

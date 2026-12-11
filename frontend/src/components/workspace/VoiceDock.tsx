@@ -625,18 +625,18 @@ registerProcessor("pcm16-tap", PCM16Tap);`;
     <div
       className="shrink-0 border-b"
       style={{ background: "var(--rad-header)", borderColor: "var(--rad-border)" }}
-      aria-label="Session tool dock"
+      aria-label="Ask Sutryn"
     >
       <div className="flex items-center gap-2 px-4 md:px-5 py-1.5">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider uppercase shrink-0" style={{ color: "var(--rad-ink-muted)" }}>
           <Command size={12} style={{ color: "var(--rad-accent-text)" }} />
-          <span className="hidden sm:inline">Tool dock</span>
+          <span className="hidden sm:inline">Ask Sutryn</span>
         </span>
         <form onSubmit={handleSubmit} className="flex-1 flex items-center gap-1.5 min-w-0">
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder='Typed tool commands — try "help" (voice adapter offline)'
+            placeholder='Enter a workspace command — try "help"'
             aria-label="Typed tool command"
             className="flex-1 min-w-0 text-[13px] px-2.5 py-1 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
             style={{
@@ -699,13 +699,13 @@ registerProcessor("pcm16-tap", PCM16Tap);`;
           {log.length === 0 && (
             <details className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
               <summary className="cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded select-none">
-                How tool calls work
+                Supported commands
               </summary>
               <p className="m-0 mt-1.5 leading-relaxed">
-                Every executed tool call and its real server status appears here. An action is only marked
-                APPLIED after the workspace verifies the actual effect (player position, playback state,
-                geometry selection, persisted capture). Commands run against the same allowlisted tool
-                registry the voice adapter would use — nothing is simulated client-side.
+                Enter a workspace command (play, pause, seek 12.5, search, capture, anatomy, report) — it runs
+                against the same allowlisted tools as voice. An action is marked APPLIED only after the
+                workspace verifies the actual effect (player position, playback state, geometry selection,
+                persisted capture).
               </p>
             </details>
           )}

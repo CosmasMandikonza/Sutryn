@@ -154,21 +154,29 @@ export function WorkspacePage() {
   // Contract §3 defect fix: AI citations must reflect ONLY model-generated
   // observations, never the total indexed event count (which includes
   // deterministic FFmpeg scene/audio events).
-  const aiCitationCount = ws.memoryStatus?.ai_observations_count ?? 0;
 
   const hasActiveSearch = ws.searchResult !== null;
   const filmstripExpanded = filmstripManualOpen !== null ? filmstripManualOpen : !hasActiveSearch;
 
-  // Strictly distinguish server-side file validation from browser playback state
+  // Strictly distinguish server-side file validation from browser playback
+  // state. Concise truthful intelligence status — media validation alone
+  // never implies AI readiness; details live in the diagnostics popover.
+  const jobRunning = ws.latestJob?.status === "queued" || ws.latestJob?.status === "running";
   const conciseStatus = !ws.activeAsset
     ? "No recording selected"
     : !mediaOk
       ? "Media validation failed"
       : hasPlaybackError
         ? "Playback error · Details"
-      : aiOnline
-        ? `Media verified · ${aiCitationCount} AI citations`
-        : `Media verified · AI offline`;
+        : jobRunning
+          ? "Analyzing"
+          : aiOnline
+            ? "Ready"
+            : ws.latestJob?.status === "failed"
+              ? "Analysis failed"
+              : ws.latestJob?.status === "partial" || ws.latestJob?.coverage_status === "partial"
+                ? "Limited analysis"
+                : "AI unavailable";
 
   // Explicit DB-persisted source provenance (never inferred from filename)
   const hasExplicitProvenance = !!(
