@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
-  Camera,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -156,7 +155,8 @@ export function WorkspacePage() {
   // deterministic FFmpeg scene/audio events).
 
   const hasActiveSearch = ws.searchResult !== null;
-  const filmstripExpanded = filmstripManualOpen !== null ? filmstripManualOpen : !hasActiveSearch;
+  // Collapsed by default; the filmstrip header is the accessible expansion control.
+  const filmstripExpanded = filmstripManualOpen !== null ? filmstripManualOpen : false;
 
   // Strictly distinguish server-side file validation from browser playback
   // state. Concise truthful intelligence status — media validation alone
@@ -731,6 +731,8 @@ export function WorkspacePage() {
                   onTimeChange={setPlayheadMs}
                   onPlaybackChange={handlePlaybackChange}
                   onSeekedMs={handleStageSeeked}
+                  onCapture={handleCaptureFrame}
+                  capturing={capturing}
                 />
               )}
 
@@ -797,21 +799,7 @@ export function WorkspacePage() {
                   {ws.activeAsset.status !== "failed" && (
                     <div className="flex items-center gap-2 flex-wrap">
                       {/* Source frame capture (Issue #10) */}
-                      <button
-                        type="button"
-                        disabled={capturing}
-                        onClick={handleCaptureFrame}
-                        aria-label="Capture source frame at playhead"
-                        className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                        style={{
-                          background: "transparent",
-                          color: "var(--rad-ink-secondary)",
-                          border: "1px solid var(--rad-border)",
-                        }}
-                      >
-                        <Camera size={12} style={{ color: "var(--rad-accent-text)" }} />
-                        <span>{capturing ? "…" : "Capture"}</span>
-                      </button>
+                      
                       {captureError && (
                         <span className="text-xs" style={{ color: "#FCA5A5" }}>{captureError}</span>
                       )}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Pause, Play, RefreshCw, RotateCcw, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
+import { AlertTriangle, Pause, Play, RefreshCw, RotateCcw, SkipBack, SkipForward, Volume2, VolumeX, Camera} from "lucide-react";
 import type { MediaObservation } from "../../lib/types";
 
 export interface PlaybackErrorInfo {
@@ -25,6 +25,10 @@ interface PrecisionVideoStageProps {
   frameObservations: MediaObservation[];
   sceneObservations: MediaObservation[];
   onSeekMs: (ms: number) => void;
+  /** Source-capture control rendered inside the transport cluster (frozen-
+   * source confirmation and persistence stay in the caller). */
+  onCapture?: () => void;
+  capturing?: boolean;
   onSelectScene?: (scene: MediaObservation) => void;
   onTimeChange?: (currentTimeMs: number) => void;
   onPlaybackChange?: (telemetry: PlaybackTelemetry) => void;
@@ -49,6 +53,8 @@ export function PrecisionVideoStage({
   frameObservations,
   sceneObservations,
   onSeekMs,
+  onCapture,
+  capturing,
   onSelectScene,
   onTimeChange,
   onPlaybackChange,
@@ -640,6 +646,18 @@ export function PrecisionVideoStage({
           >
             {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>
+{onCapture && (
+  <button
+    type="button"
+    onClick={onCapture}
+    disabled={capturing}
+    aria-label="Capture source frame at playhead"
+    className="inline-flex items-center justify-center w-9 h-9 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+    style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary)" }}
+  >
+    <Camera size={16} />
+  </button>
+)}
         </div>
       </div>
     </div>

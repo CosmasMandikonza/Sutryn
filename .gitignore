@@ -41,3 +41,6 @@ test_data/royal_society_microrobot_sim_16s.mp4
 
 # Office lock files (open documents)
 ~$*.*test_data/lasana/
+
+test_data/lasana/
+~$*.pptx
