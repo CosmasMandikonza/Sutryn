@@ -4,7 +4,7 @@ Sutryn serves unauthenticated simulation cases, media and voice tools. Use synth
 
 ## Local startup
 
-Install Docker Engine/CLI with Compose and Buildx. On macOS, start the Colima Docker profile first. On the prepared Mac, use `colima start --profile sutryn` and the `colima-sutryn` Docker context. The build sends its contexts to Docker and works without mounting the host home directory. [Colima installation](https://colima.run/docs/installation/)
+Install Docker Engine 28 or newer with Compose and Buildx for loopback port isolation. On macOS, start the Colima Docker profile first. On the prepared Mac, use `colima start --profile sutryn` and the `colima-sutryn` Docker context. The build sends its contexts to Docker and works without mounting the host home directory. [Colima installation](https://colima.run/docs/installation/) · [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/)
 
 ```sh
 docker compose up -d --build --wait

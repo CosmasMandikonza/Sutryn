@@ -53,7 +53,9 @@ def restore(compose, archive, volume):
     image = config["services"]["backend"]["image"]
     claim = uuid.uuid4().hex
     label = "org.sutryn.restore"
-    run("docker", "volume", "create", "--label", f"{label}={claim}", volume)
+    run("docker", "volume", "create", "--label", f"{label}={claim}",
+        "--label", f"com.docker.compose.project={config['name']}",
+        "--label", "com.docker.compose.volume=app_data", volume)
     owner = run("docker", "volume", "inspect", "-f", '{{index .Labels "org.sutryn.restore"}}',
                 volume, capture_output=True, text=True).stdout.strip()
     if owner != claim:
