@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlmodel import Session, select
 
 from app.db import get_session
@@ -119,8 +119,19 @@ def create_case(payload: CaseCreate, session: Session = Depends(get_session)):
 
 
 @router.get("", response_model=List[CaseRead])
-def list_cases(session: Session = Depends(get_session)):
+def list_cases(
+    classification: Optional[str] = Query(default=None, pattern="^(standard|example|development_fixture)$"),
+    session: Session = Depends(get_session),
+):
+    """List cases ordered newest-first. Optional `classification` filter for
+    library surfaces (standard | example | development_fixture); omitted
+    returns everything. Null case_class reads as standard."""
     cases = session.exec(select(Case).order_by(Case.created_at.desc())).all()
+    if classification is not None:
+        if classification == "standard":
+            cases = [c for c in cases if (c.case_class or "standard") == "standard"]
+        else:
+            cases = [c for c in cases if c.case_class == classification]
     return [_case_to_read(c, session) for c in cases]
 
 

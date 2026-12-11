@@ -23,6 +23,11 @@ class Case(SQLModel, table=True):
     # Structured simulation briefing (JSON: simulation_objectives,
     # equipment_notes). Stored SEPARATELY from the user's prose description.
     briefing_json: Optional[str] = Field(default=None)
+    # Library classification: "standard" (default) | "example" |
+    # "development_fixture". Null reads as standard. Classification is set
+    # only through documented migrations/scripts with provenance — never
+    # inferred from titles.
+    case_class: Optional[str] = Field(default=None)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 

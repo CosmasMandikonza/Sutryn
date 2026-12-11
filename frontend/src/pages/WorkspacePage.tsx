@@ -177,6 +177,27 @@ export function WorkspacePage() {
     ws.activeAsset?.source_notes
   );
 
+  // Resume-review persistence: remember this case as most-recent and the
+  // playhead position (local browser storage only — never server data).
+  const resumePlayheadRef = useRef(0);
+  useEffect(() => {
+    resumePlayheadRef.current = playheadMs;
+  }, [playheadMs]);
+  useEffect(() => {
+    if (!caseId) return;
+    const t = window.setInterval(() => {
+      try {
+        window.localStorage.setItem("sutryn.recentCaseId", caseId);
+        const positions = JSON.parse(window.localStorage.getItem("sutryn.recentPositions") ?? "{}");
+        positions[caseId] = Math.round(resumePlayheadRef.current / 1000);
+        window.localStorage.setItem("sutryn.recentPositions", JSON.stringify(positions));
+      } catch {
+        /* storage unavailable — resume review simply won't persist */
+      }
+    }, 3000);
+    return () => window.clearInterval(t);
+  }, [caseId]);
+
   // Fetch procedural context at playhead (bounded, stale-guarded)
   useEffect(() => {
     if (!caseId || !ws.activeAsset || ws.activeAsset.status === "failed") return;
@@ -577,15 +598,14 @@ export function WorkspacePage() {
           </button>
 
           <span
-            className="text-[11px] font-medium tracking-wider px-2 py-0.5 rounded shrink-0"
+            className="hidden md:inline text-[11px] font-medium px-2 py-0.5 rounded shrink-0"
             style={{
-              fontFamily: "var(--font-mono)",
               background: "rgba(127, 161, 176, 0.14)",
               color: "var(--rad-ink-secondary)",
             }}
-            title="Simulation-only local workspace — never upload real patient footage"
+            title="For research, education and evaluation. Do not upload identifiable patient data."
           >
-            SIM
+            Research use
           </span>
         </div>
       </header>

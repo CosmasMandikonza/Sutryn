@@ -216,7 +216,7 @@ export function NewCasePage() {
           style={{ background: "var(--rad-inspector)", border: "1px solid var(--rad-border)" }}
         >
           <p className="text-sm m-0 leading-relaxed" style={{ color: "var(--rad-ink-secondary)" }}>
-            Upload a supported simulation recording. For guaranteed browser playback, use MP4 (H.264 `yuv420p` / AAC) or WebM (VP8/VP9). Never upload real patient data.
+            Upload a supported training recording. For best playback quality, use MP4 (H.264 / AAC) or WebM (VP8/VP9).
           </p>
           <div className="rounded-xl p-2" style={{ background: "#F4F4F5" }}>
             <UploadZone caseId={caseId} onSuccess={handleUploadSuccess} />
