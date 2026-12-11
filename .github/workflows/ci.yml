@@ -1,0 +1,129 @@
+name: Sutryn CI
+on:
+  pull_request:
+  push:
+    branches: [main, feat/sut-19-deployment-cicd]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/constraints.txt
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libmagic1t64
+      - working-directory: backend
+        run: |
+          python -m pip install -c constraints.txt '.[ai,dev]'
+          python -m pytest -q -ra
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run: {working-directory: frontend}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: {node-version: '24', cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: npm ci
+      - run: ./node_modules/.bin/tsc -b
+      - run: npm run lint
+      - run: npm run build
+
+  containers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: sutrynci
+      SUTRYN_IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: '3.12'}
+      - run: python -m pip install -c backend/constraints.txt httpx websockets
+      - run: docker compose up -d --build --wait --wait-timeout 150
+      - name: Verify APIs, assets, byte ranges and WebSockets across recreation
+        run: |
+          python scripts/smoke.py seed "$RUNNER_TEMP/receipt.json"
+          docker compose up -d --force-recreate --wait --wait-timeout 150
+          python scripts/smoke.py verify "$RUNNER_TEMP/receipt.json"
+      - name: Restore into a fresh volume and verify the same upload
+        run: |
+          python scripts/data.py backup "$RUNNER_TEMP/data.tar.gz"
+          python scripts/data.py restore "$RUNNER_TEMP/data.tar.gz" sutrynci_recovery
+          SUTRYN_DATA_VOLUME=sutrynci_recovery docker compose up -d --wait --wait-timeout 150
+          python scripts/smoke.py verify "$RUNNER_TEMP/receipt.json"
+      - name: Package the tested images
+        if: github.event_name == 'push' && github.repository == 'CosmasMandikonza/Sutryn' && github.ref == 'refs/heads/main' && vars.SUTRYN_DEPLOY_ENABLED == 'true'
+        run: scripts/package-release.sh "$GITHUB_SHA" "$RUNNER_TEMP/release.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && github.repository == 'CosmasMandikonza/Sutryn' && github.ref == 'refs/heads/main' && vars.SUTRYN_DEPLOY_ENABLED == 'true'
+        with:
+          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - if: failure()
+        run: docker compose logs --tail=80
+      - if: always()
+        run: docker compose down
+
+  verified:
+    name: SUT-19 required checks
+    needs: [backend, frontend, containers]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length == 3 and all(. == "success")' <<< "$RESULTS"
+
+  deploy:
+    name: Deploy approved release
+    needs: verified
+    if: github.event_name == 'push' && github.repository == 'CosmasMandikonza/Sutryn' && github.ref == 'refs/heads/main' && vars.SUTRYN_DEPLOY_ENABLED == 'true'
+    environment: sutryn-production
+    concurrency:
+      group: sutryn-production
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/payload
+      - name: Verify release tip and deliver the tested images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ vars.SUTRYN_SSH_HOST }}
+          DEPLOY_USER: ${{ vars.SUTRYN_SSH_USER }}
+          DEPLOY_KEY: ${{ secrets.SUTRYN_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.SUTRYN_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$keydir/key"
+          printf '%s\n' "$HOST_KEYS" > "$keydir/known_hosts"
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$keydir/known_hosts" -i "$keydir/key" \
+            "$DEPLOY_USER@$DEPLOY_HOST" "receive $GITHUB_SHA" < "$RUNNER_TEMP/payload/release.tar"

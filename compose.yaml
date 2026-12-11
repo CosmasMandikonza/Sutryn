@@ -1,0 +1,54 @@
+name: sutryn
+x-runtime: &runtime
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  backend:
+    <<: *runtime
+    image: sutryn-backend:${SUTRYN_IMAGE_TAG:-local}
+    build:
+      context: ./backend
+      args: {REVISION: "${SUTRYN_IMAGE_TAG:-local}"}
+    init: true
+    stop_grace_period: 75s
+    environment:
+      DATABASE_URL: sqlite:////data/sutryn.db
+      MEDIA_LOCAL_DIR: /data/media
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-2147483648}
+      ALLOWED_VIDEO_MIME_TYPES: ${ALLOWED_VIDEO_MIME_TYPES:-video/mp4,video/webm,video/quicktime,video/x-msvideo}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:8080}
+      DEFAULT_SAMPLING_FPS: ${DEFAULT_SAMPLING_FPS:-0.5}
+      MAX_PROCESSING_FRAMES: ${MAX_PROCESSING_FRAMES:-60}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-gemini-2.5-flash-native-audio-latest}
+      VIDEODB_API_KEY: ${VIDEODB_API_KEY:-}
+    volumes: [app_data:/data]
+  frontend:
+    <<: *runtime
+    image: sutryn-frontend:${SUTRYN_IMAGE_TAG:-local}
+    build:
+      context: ./frontend
+      args: {REVISION: "${SUTRYN_IMAGE_TAG:-local}"}
+  proxy:
+    <<: *runtime
+    image: sutryn-proxy:${SUTRYN_IMAGE_TAG:-local}
+    build:
+      context: ./deploy/caddy
+      args: {REVISION: "${SUTRYN_IMAGE_TAG:-local}"}
+    depends_on:
+      backend: {condition: service_healthy}
+      frontend: {condition: service_healthy}
+    ports: ["127.0.0.1:${SUTRYN_PORT:-8080}:8080"]
+    volumes: [caddy_data:/data, caddy_config:/config]
+
+volumes:
+  app_data:
+    name: ${SUTRYN_DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-sutryn}_app_data}
+  caddy_data: {}
+  caddy_config: {}

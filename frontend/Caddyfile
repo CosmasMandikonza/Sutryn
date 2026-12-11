@@ -1,0 +1,16 @@
+{
+	admin off
+	persist_config off
+}
+:8080 {
+	root * /srv
+	encode zstd gzip
+	@static path /assets/* /anatomy/* /favicon.svg /icons.svg
+	handle @static {
+		file_server
+	}
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+}
