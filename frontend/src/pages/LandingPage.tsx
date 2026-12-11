@@ -1,524 +1,524 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { ArrowRight, Eye, History, Menu, ShieldCheck, X } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { ArrowRight, CheckCircle2, Clock, Eye, Search, ShieldCheck, Upload } from "lucide-react";
+import { casesApi } from "../lib/api";
+import type { Case } from "../lib/types";
 import workspacePreviewImg from "../assets/workspace-preview.png";
 import workspaceMediaImg from "../assets/workspace-media-preview.png";
 
-type PillarId = "sight" | "memory" | "sentinel";
+/* ---------------------------------------------------------------------------
+ * Brand assets (founder-supplied). Until these files exist locally the site
+ * renders the documented temporary layout — unrelated substitutes are never
+ * used. Drop the files at these exact paths and set the constants below:
+ *   - src/assets/brand/sutryn-logomark.svg  (SUTRYN SVG logomark)
+ *   - src/assets/brand/campaign-hero.jpg    (text-free cinematic campaign
+ *     photograph — blue-gloved hands, instrument, continuous thread;
+ *     >= 1920px wide, subject right / negative space left)
+ * ------------------------------------------------------------------------ */
+const BRAND_LOGOMARK_SRC: string | null = null; // e.g. new URL("../assets/brand/sutryn-logomark.svg", import.meta.url).href
+const BRAND_HERO_SRC: string | null = null; // e.g. new URL("../assets/brand/campaign-hero.jpg", import.meta.url).href
 
-interface PillarChapter {
-  id: PillarId;
-  index: string;
-  name: string;
-  headline: string;
-  statusLabel: string;
-  statusTone: "live" | "ready" | "planned";
-  description: string;
-  proofPoints: string[];
-  stageTitle: string;
-  stageCaption: string;
-  image: string | null;
-}
+const FOOTER_DISCLOSURE =
+  "For research, education and evaluation. Not intended for clinical decision-making. Do not upload identifiable patient data.";
 
-const PILLARS: PillarChapter[] = [
+const CHAPTERS = [
   {
     id: "sight",
-    index: "01",
-    name: "Sight",
-    headline: "Grounded media perception tied to exact source milliseconds.",
-    statusLabel: "FFmpeg Live · Gemini SDK Ready",
-    statusTone: "ready",
-    description:
-      "Every uploaded simulation recording is validated with FFprobe, sampled into deterministic source-timed keyframes and 16 kHz mono audio, and analyzed for real visual transitions—with official google-genai multimodal hooks ready when credentials are configured.",
-    proofPoints: [
-      "Bounded 8 MiB chunked upload with HTTP 206 byte-range seeking",
-      "Single-producer fanout dispatcher prevents duplicate frame submissions",
-      "Explicit uncertainty & offline-AI states—never fabricated clinical phases",
-    ],
-    stageTitle: "Real Radiography Media Stage · 00:12.4 / 00:16.0",
-    stageCaption:
-      "Actual Chrome 158 capture of the Sutryn workspace showing real video playback, clickable visual-shift diamond markers, and separated FFprobe validation vs browser playback diagnostics.",
-    image: workspaceMediaImg,
+    label: "SIGHT — Understand.",
+    icon: <Eye size={14} />,
+    benefit: "Inspect supported procedural observations and their source context.",
   },
   {
     id: "memory",
-    index: "02",
-    name: "Memory",
-    headline: "Ask for a moment. Jump straight to the original footage.",
-    statusLabel: "Live · SQLite FTS5 + VideoDB Adapter",
-    statusTone: "live",
-    description:
-      "Source-derived observations are indexed strictly per surgical case in SQLite FTS5 (with an isolated per-case VideoDB adapter when configured). Natural-language queries return provenance-labeled citations that switch recordings and seek the player to the exact millisecond.",
-    proofPoints: [
-      "Strict SQL case_id partitioning—zero cross-case evidence leakage",
-      "Every hit carries source_asset_id, start_ms, provider, and Relevance != Truth",
-      "Unrelated queries return truthful 'No matching moments found'",
-    ],
-    stageTitle: "Case-Scoped Evidence Search · Citation 0:02.1 (2080ms)",
-    stageCaption:
-      "Actual Chrome 158 capture during live playback (00:07.3 / 00:16.0) with Cult UI HaloSegmented, Selected Source Moment detail card, and auto-collapsed filmstrip.",
-    image: workspacePreviewImg,
+    label: "MEMORY — Recall.",
+    icon: <History size={14} />,
+    benefit: "Find an important moment and return to its original evidence.",
   },
   {
     id: "sentinel",
-    index: "03",
-    name: "Sentinel",
-    headline: "Human-reviewed checkpoints & reference anatomy—never black-box claims.",
-    statusLabel: "Planned Roadmap · Issues #8–#10",
-    statusTone: "planned",
-    description:
-      "Next milestones add a Procedural State Engine with explicit unknown states, interactive GLTF reference anatomy (clearly separated from patient-registered anatomy), and evidence-backed checkpoints requiring explicit clinician confirmation.",
-    proofPoints: [
-      "Procedural phase state always supports 'unknown' and 'ambiguous' states",
-      "Generic 3D reference anatomy is never misrepresented as patient registration",
-      "Durable reviewer confirm / dismiss / unresolved audit log per case",
-    ],
-    stageTitle: "Planned Architecture · Issues #8, #9, #10 & #12",
-    stageCaption:
-      "Truthful roadmap disclosure: Sentinel checkpoints, Procedural State Engine, and 3D reference anatomy are scheduled next milestones—not fabricated in the current prototype.",
-    image: null,
+    label: "SENTINEL — Verify.",
+    icon: <ShieldCheck size={14} />,
+    benefit: "Inspect evidence-backed review checkpoints and human decisions.",
   },
-];
+] as const;
 
 export function LandingPage() {
-  const [activePillar, setActivePillar] = useState<PillarId>("memory");
-  const reduceMotion = useReducedMotion() ?? false;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [hasExample, setHasExample] = useState(false);
+  const reduceMotion = useReducedMotion();
 
-  const current = PILLARS.find((p) => p.id === activePillar) ?? PILLARS[0];
+  useEffect(() => {
+    document.title = "Sutryn — Surgical intelligence";
+    let cancelled = false;
+    casesApi
+      .list("example")
+      .then((rows: Case[]) => {
+        if (!cancelled) setHasExample(rows.length > 0);
+      })
+      .catch(() => {
+        if (!cancelled) setHasExample(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const navLinks: { label: string; href?: string; to?: string }[] = [
+    { label: "Platform", href: "#platform" },
+    { label: "Technology", href: "#technology" },
+    { label: "Case Library", to: "/cases" },
+  ];
+
+  const entrance = reduceMotion
+    ? {}
+    : {
+        initial: { opacity: 0, y: 18 },
+        animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.7, ease: [0.22, 1, 0.36, 1] as const },
+      };
 
   return (
-    <div
-      className="min-h-screen flex flex-col"
-      style={{
-        background: "var(--rad-canvas)",
-        color: "var(--rad-ink)",
-        fontFamily: "var(--font-ui)",
-      }}
-    >
-      {/* Slim Editorial Radiography Header */}
+    <div className="min-h-screen flex flex-col" style={{ background: "#071015", color: "#EDF5F8", fontFamily: "var(--font-ui)" }}>
+      {/* Navigation — compact, logomark + wordmark */}
       <header
-        className="sticky top-0 z-30 border-b backdrop-blur-md"
-        style={{
-          background: "rgba(7, 16, 21, 0.88)",
-          borderColor: "var(--rad-border)",
-        }}
+        className="fixed top-0 inset-x-0 z-40 border-b"
+        style={{ background: "rgba(7, 16, 21, 0.88)", borderColor: "#1D3340", backdropFilter: "blur(10px)" }}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
-          <Link
-            to="/"
-            className="text-sm font-semibold tracking-[0.22em] no-underline shrink-0"
-            style={{ color: "var(--rad-ink)", fontFamily: "var(--font-mono)" }}
-          >
-            SUTRYN
-          </Link>
-
-          <nav className="hidden md:flex items-center gap-7 text-[13px]" aria-label="Landing sections">
-            <a
-              href="#problem"
-              className="no-underline transition-colors hover:text-[#EDF5F8]"
-              style={{ color: "var(--rad-ink-secondary)" }}
-            >
-              Problem
-            </a>
-            <a
-              href="#capabilities"
-              className="no-underline transition-colors hover:text-[#EDF5F8]"
-              style={{ color: "var(--rad-ink-secondary)" }}
-            >
-              Capabilities
-            </a>
-            <Link
-              to="/cases"
-              className="no-underline transition-colors hover:text-[#EDF5F8]"
-              style={{ color: "var(--rad-ink-secondary)" }}
-            >
-              Case Library
-            </Link>
-          </nav>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            <span
-              className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded"
-              style={{
-                background: "rgba(127, 161, 176, 0.14)",
-                color: "var(--rad-ink-secondary)",
-                fontFamily: "var(--font-mono)",
-              }}
-            >
-              SIMULATION
+        <div className="max-w-6xl mx-auto px-4 md:px-6 h-14 flex items-center justify-between gap-4">
+          <Link to="/" className="flex items-center gap-2.5 no-underline shrink-0" aria-label="Sutryn home">
+            {BRAND_LOGOMARK_SRC ? (
+              <img src={BRAND_LOGOMARK_SRC} alt="" className="h-6 w-auto" />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="inline-flex items-center justify-center h-6 w-6 rounded-md"
+                style={{ border: "1.5px solid #47AFC1", color: "#47AFC1", fontFamily: "var(--font-display)", fontSize: 15 }}
+              >
+                S
+              </span>
+            )}
+            <span style={{ fontFamily: "var(--font-display)", fontSize: 20, letterSpacing: "0.14em", color: "#EDF5F8" }}>
+              SUTRYN
             </span>
+          </Link>
+          <nav className="hidden md:flex items-center gap-6" aria-label="Primary">
+            {navLinks.map((l) =>
+              l.to ? (
+                <Link
+                  key={l.label}
+                  to={l.to}
+                  className="text-[13px] font-medium no-underline transition-colors hover:text-[#EDF5F8] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded px-1 py-0.5"
+                  style={{ color: "#B9CDD6" }}
+                >
+                  {l.label}
+                </Link>
+              ) : (
+                <a
+                  key={l.label}
+                  href={l.href}
+                  className="text-[13px] font-medium no-underline transition-colors hover:text-[#EDF5F8] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded px-1 py-0.5"
+                  style={{ color: "#B9CDD6" }}
+                >
+                  {l.label}
+                </a>
+              ),
+            )}
+          </nav>
+          <div className="flex items-center gap-2">
             <Link
               to="/cases"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium no-underline transition-colors hover:bg-[#3A99AA]"
-              style={{ background: "var(--rad-accent)", color: "#041015" }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium no-underline transition-colors hover:bg-[#5AC3D4] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "#47AFC1", color: "#071015" }}
             >
-              <span>Open Prototype</span>
+              Open workspace
+              <ArrowRight size={14} />
+            </Link>
+            <button
+              type="button"
+              className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "transparent", border: "1px solid #1D3340", color: "#B9CDD6" }}
+              aria-expanded={menuOpen}
+              aria-label={menuOpen ? "Close menu" : "Open menu"}
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              {menuOpen ? <X size={17} /> : <Menu size={17} />}
+            </button>
+          </div>
+        </div>
+        {menuOpen && (
+          <div className="md:hidden border-t px-4 py-3 flex flex-col gap-1" style={{ borderColor: "#1D3340" }}>
+            {navLinks.map((l) =>
+              l.to ? (
+                <Link
+                  key={l.label}
+                  to={l.to}
+                  onClick={() => setMenuOpen(false)}
+                  className="text-[14px] font-medium no-underline py-2 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
+                  style={{ color: "#B9CDD6" }}
+                >
+                  {l.label}
+                </Link>
+              ) : (
+                <a
+                  key={l.label}
+                  href={l.href}
+                  onClick={() => setMenuOpen(false)}
+                  className="text-[14px] font-medium no-underline py-2 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
+                  style={{ color: "#B9CDD6" }}
+                >
+                  {l.label}
+                </a>
+              ),
+            )}
+            <Link
+              to="/cases"
+              onClick={() => setMenuOpen(false)}
+              className="mt-2 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium no-underline"
+              style={{ background: "#47AFC1", color: "#071015" }}
+            >
+              Open workspace
               <ArrowRight size={14} />
             </Link>
           </div>
-        </div>
+        )}
       </header>
 
       <main className="flex-1">
-        {/* 01 — ASYMMETRICAL EDITORIAL HERO (~60% Visual Stage on Desktop) */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-14 lg:pt-16 lg:pb-20">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-            {/* Left Editorial Narrative (5 cols) */}
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: reduceMotion ? 0 : 0.45, ease: "easeOut" }}
-              className="lg:col-span-5 flex flex-col gap-5"
-            >
-              <div className="inline-flex items-center gap-2 self-start px-3 py-1 rounded-full text-xs" style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-accent-text)" }}>
-                <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--rad-accent)" }} />
-                <span>Surgical Intelligence Workspace</span>
-              </div>
-
+        {/* Hero — full-width cinematic composition (temporary layout until the
+            founder campaign photograph lands at the documented path). ~85vh,
+            dark left negative space for copy, subject space right. */}
+        <section
+          id="platform"
+          className="relative w-full overflow-hidden"
+          style={{
+            minHeight: "min(86vh, 760px)",
+            background: "radial-gradient(120% 90% at 78% 40%, #10212B 0%, #0B171F 46%, #071015 100%)",
+          }}
+        >
+          {BRAND_HERO_SRC && (
+            <img
+              src={BRAND_HERO_SRC}
+              alt="Surgical instrument and gloved hands during a procedure"
+              className="absolute inset-0 w-full h-full object-cover"
+              style={{ objectPosition: "72% 40%" }}
+            />
+          )}
+          <div
+            className="absolute inset-0"
+            aria-hidden="true"
+            style={{
+              background: BRAND_HERO_SRC
+                ? "linear-gradient(90deg, rgba(7,16,21,0.94) 0%, rgba(7,16,21,0.82) 34%, rgba(7,16,21,0.28) 68%, rgba(7,16,21,0.12) 100%)"
+                : "linear-gradient(90deg, rgba(7,16,21,0.9) 0%, rgba(11,23,31,0.55) 55%, rgba(16,33,43,0.35) 100%)",
+            }}
+          />
+          <div className="relative max-w-6xl mx-auto px-4 md:px-6 flex items-center" style={{ minHeight: "min(86vh, 760px)" }}>
+            <motion.div {...entrance} className="max-w-xl flex flex-col gap-5 py-20">
+              <span className="text-[11px] font-semibold tracking-[0.24em] uppercase" style={{ color: "#47AFC1" }}>
+                Surgical intelligence
+              </span>
               <h1
-                className="m-0 leading-[1.03]"
+                className="m-0"
                 style={{
                   fontFamily: "var(--font-display)",
-                  fontStyle: "italic",
+                  fontSize: "clamp(36px, 5.4vw, 58px)",
+                  lineHeight: 1.05,
+                  letterSpacing: "-0.01em",
                   fontWeight: 400,
-                  fontSize: "clamp(2.75rem, 5.4vw, 4.4rem)",
-                  letterSpacing: "-0.02em",
-                  color: "var(--rad-ink)",
                 }}
               >
-                The operating room&apos;s second sight.
+                The operating room's second sight.
               </h1>
-
-              <p
-                className="m-0 text-base sm:text-[17px] leading-relaxed"
-                style={{ color: "var(--rad-ink-secondary)" }}
-              >
-                A video-first intelligence console that processes real surgical simulation recordings,
-                anchors observations to exact source milliseconds, and jumps reviewers directly to the
-                original footage.
+              <p className="m-0 text-[15px] md:text-base leading-relaxed max-w-lg" style={{ color: "#B9CDD6" }}>
+                Multimodal intelligence designed to strengthen procedural awareness, preserve surgical
+                knowledge and support a safer future for healthcare.
               </p>
-
               <div className="flex flex-wrap items-center gap-3 pt-1">
+                <a
+                  href="#intelligence"
+                  className="inline-flex items-center gap-1.5 rounded-lg text-[13px] font-medium no-underline transition-colors hover:bg-[#5AC3D4] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                  style={{ background: "#47AFC1", color: "#071015", padding: "10px 18px" }}
+                >
+                  Explore Sutryn
+                  <ArrowRight size={14} />
+                </a>
                 <Link
                   to="/cases"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium no-underline transition-colors hover:bg-[#3A99AA]"
-                  style={{ background: "var(--rad-accent)", color: "#041015" }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-[13px] font-medium no-underline transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                  style={{ border: "1px solid #2A4A58", color: "#EDF5F8" }}
                 >
-                  <span>Explore Case Library</span>
-                  <ArrowRight size={15} />
-                </Link>
-                <Link
-                  to="/cases/new"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium no-underline transition-colors hover:bg-[#152B37]"
-                  style={{
-                    background: "var(--rad-surface)",
-                    color: "var(--rad-ink)",
-                    border: "1px solid var(--rad-border-strong)",
-                  }}
-                >
-                  <Upload size={15} />
-                  <span>Upload Recording</span>
-                </Link>
-              </div>
-
-              <p
-                className="m-0 pt-2 text-xs leading-relaxed"
-                style={{ color: "var(--rad-ink-muted)" }}
-              >
-                Local simulation &amp; educational prototype — not cleared for clinical care. Never upload real patient data.
-              </p>
-            </motion.div>
-
-            {/* Right Dominant Product Stage (~60% footprint: 7 cols) */}
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: reduceMotion ? 0 : 0.55, delay: reduceMotion ? 0 : 0.08, ease: "easeOut" }}
-              className="lg:col-span-7 flex flex-col gap-3"
-            >
-              <div
-                className="relative rounded-2xl overflow-hidden p-2 sm:p-2.5"
-                style={{
-                  background: "var(--rad-inspector)",
-                  border: "1px solid var(--rad-border-strong)",
-                  boxShadow: "0 24px 64px rgba(0, 0, 0, 0.55)",
-                }}
-              >
-                {/* Top instrument bar */}
-                <div className="flex items-center justify-between gap-2 px-2 pb-2 text-[11px]" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
-                  <span className="truncate">REAL WORKSPACE CAPTURE · /cases/:caseId</span>
-                  <span className="shrink-0" style={{ color: "var(--rad-accent-text)" }}>HTTP 206 · FTS5</span>
-                </div>
-
-                <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--rad-border)" }}>
-                  <img
-                    src={workspacePreviewImg}
-                    alt="Sutryn Surgical Radiography workspace playing a real 16-second micro-robotic simulation recording with source timeline and selected evidence citation"
-                    className="w-full h-auto block"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs" style={{ color: "var(--rad-ink-muted)" }}>
-                <span>Captured live in Chrome 158 — playback active at 00:07.3 with citation seek verified.</span>
-                <Link to="/cases" className="no-underline hover:underline" style={{ color: "var(--rad-accent-text)" }}>
-                  Launch live workspace →
+                  Open workspace
                 </Link>
               </div>
             </motion.div>
           </div>
         </section>
 
-        {/* 02 — PROBLEM NARRATIVE (Editorial Beat, Zero Generic Pain-Point Cards) */}
-        <section
-          id="problem"
-          className="border-t border-b py-14 lg:py-20"
-          style={{ background: "var(--rad-inspector)", borderColor: "var(--rad-border)" }}
-        >
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
-            <div className="md:col-span-5">
+        {/* Problem — editorial + WHO figures */}
+        <section className="max-w-6xl mx-auto px-4 md:px-6 py-14 md:py-20 border-t" style={{ borderColor: "#132733" }}>
+          <h2
+            className="m-0 max-w-3xl"
+            style={{ fontFamily: "var(--font-display)", fontSize: "clamp(26px, 3.6vw, 38px)", lineHeight: 1.16, fontWeight: 400 }}
+          >
+            Surgery can last hours. A critical moment can last seconds.
+          </h2>
+          <p className="mt-4 mb-10 text-[15px] max-w-2xl leading-relaxed" style={{ color: "#B9CDD6" }}>
+            Important procedural knowledge can become fragmented across recordings, documentation and human
+            recollection. Sutryn is designed to keep that knowledge connected, accessible and reviewable.
+          </p>
+          <div className="grid sm:grid-cols-2 gap-10 md:gap-16 max-w-3xl">
+            <div className="flex flex-col gap-2">
               <span
-                className="text-xs tracking-widest uppercase block mb-3"
-                style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
+                className="tabular-nums"
+                style={{ fontFamily: "var(--font-display)", fontSize: "clamp(44px, 6vw, 72px)", lineHeight: 1, color: "#EDF5F8" }}
               >
-                Why Sutryn Exists
+                300M+
               </span>
-              <h2
-                className="m-0 leading-tight"
-                style={{
-                  fontFamily: "var(--font-display)",
-                  fontWeight: 400,
-                  fontSize: "clamp(1.85rem, 3.2vw, 2.6rem)",
-                  color: "var(--rad-ink)",
-                }}
+              <span className="text-[13px] leading-snug max-w-[240px]" style={{ color: "#B9CDD6" }}>
+                Surgical procedures performed worldwide annually.
+              </span>
+            </div>
+            <div className="flex flex-col gap-2">
+              <span
+                className="tabular-nums"
+                style={{ fontFamily: "var(--font-display)", fontSize: "clamp(44px, 6vw, 72px)", lineHeight: 1, color: "#47AFC1" }}
               >
-                Surgery unfolds in moments. Understanding shouldn&apos;t disappear with them.
-              </h2>
-            </div>
-
-            <div className="md:col-span-7 flex flex-col gap-4 text-[15px] leading-relaxed" style={{ color: "var(--rad-ink-secondary)" }}>
-              <p className="m-0">
-                Trainees at smaller hospitals and surgical teaching programs record hours of box-trainer
-                and phantom simulations, yet reviewing critical technique still means scrubbing blindly
-                through raw video without an indexed memory trail.
-              </p>
-              <p className="m-0">
-                Sutryn pairs deterministic local media processing with source-linked retrieval on
-                ordinary laptop hardware—so every observation links back to the exact millisecond in the
-                original recording, and uncertainty is stated plainly instead of hidden behind confident AI guesses.
-              </p>
+                10%
+              </span>
+              <span className="text-[13px] leading-snug max-w-[240px]" style={{ color: "#B9CDD6" }}>
+                Approximately the share of reported preventable patient harm occurring in surgical settings.
+              </span>
             </div>
           </div>
-        </section>
-
-        {/* 03 — SIGHT · MEMORY · SENTINEL SHARED-CANVAS STORYBOARD
-            Adapted from Cult UI Feature Sticky Section pattern (native Vite <img> + accessible tablist) */}
-        <section id="capabilities" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-20">
-          <div className="max-w-2xl mb-10">
-            <span
-              className="text-xs tracking-widest uppercase block mb-2.5"
-              style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
-            >
-              Three Connected Pillars
-            </span>
-            <h2
-              className="m-0 leading-tight"
-              style={{
-                fontFamily: "var(--font-display)",
-                fontWeight: 400,
-                fontSize: "clamp(1.9rem, 3.4vw, 2.75rem)",
-                color: "var(--rad-ink)",
-              }}
-            >
-              Intelligence you can inspect against original footage.
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-            {/* Chapter Triggers (Left 5 cols) */}
-            <div className="lg:col-span-5 flex flex-col gap-3" role="tablist" aria-label="Sutryn capabilities">
-              {PILLARS.map((p) => {
-                const selected = p.id === activePillar;
-                const Icon = p.id === "sight" ? Eye : p.id === "memory" ? Search : ShieldCheck;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setActivePillar(p.id)}
-                    className="text-left rounded-2xl p-4 sm:p-5 cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                    style={{
-                      background: selected ? "var(--rad-surface-elevated)" : "var(--rad-inspector)",
-                      border: selected ? "1px solid var(--rad-accent)" : "1px solid var(--rad-border)",
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="inline-flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--rad-ink)" }}>
-                        <Icon size={15} style={{ color: selected ? "var(--rad-accent-text)" : "var(--rad-ink-muted)" }} />
-                        <span>
-                          {p.index} · {p.name}
-                        </span>
-                      </span>
-                      <span
-                        className="text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0"
-                        style={{
-                          background:
-                            p.statusTone === "live"
-                              ? "rgba(16, 185, 129, 0.14)"
-                              : p.statusTone === "ready"
-                                ? "var(--rad-accent-soft)"
-                                : "rgba(127, 161, 176, 0.14)",
-                          color:
-                            p.statusTone === "live"
-                              ? "#6EE7B7"
-                              : p.statusTone === "ready"
-                                ? "var(--rad-accent-text)"
-                                : "var(--rad-ink-secondary)",
-                        }}
-                      >
-                        {p.statusLabel}
-                      </span>
-                    </div>
-
-                    <p className="text-sm font-medium m-0 mb-1.5" style={{ color: "var(--rad-ink)" }}>
-                      {p.headline}
-                    </p>
-                    <p className="text-[13px] leading-relaxed m-0" style={{ color: "var(--rad-ink-secondary)" }}>
-                      {p.description}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* ONE Shared Media & Specification Canvas (Right 7 cols) */}
-            <div
-              role="tabpanel"
-              aria-label={`${current.name} stage preview`}
-              className="lg:col-span-7 lg:sticky lg:top-20 rounded-2xl p-5 flex flex-col gap-4"
-              style={{
-                background: "var(--rad-inspector)",
-                border: "1px solid var(--rad-border)",
-              }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          <a
+            href="https://www.who.int/news-room/fact-sheets/detail/patient-safety"
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-block mt-4 text-xs no-underline hover:underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
+            style={{ color: "#7FA1B0" }}
+          >
+            Source: World Health Organization — Patient safety fact sheet
+          </a>
+          <div className="mt-12 flex items-stretch gap-0 overflow-x-auto pb-2" aria-hidden="true">
+            {["Recording", "Moments", "Context", "Review", "Knowledge"].map((stage, i) => (
+              <div key={stage} className="flex items-center shrink-0">
                 <span
-                  className="text-xs font-medium"
-                  style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
-                >
-                  {current.stageTitle}
-                </span>
-                <span className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
-                  {current.statusLabel}
-                </span>
-              </div>
-
-              {current.image ? (
-                <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--rad-border)" }}>
-                  <img
-                    src={current.image}
-                    alt={current.stageTitle}
-                    className="w-full h-auto block"
-                  />
-                </div>
-              ) : (
-                <div
-                  className="rounded-xl px-6 py-12 flex flex-col items-center justify-center text-center gap-3"
+                  className="px-4 py-2 text-[12px] tracking-wide whitespace-nowrap"
                   style={{
-                    background: "var(--rad-canvas)",
-                    border: "1px dashed var(--rad-border-strong)",
+                    color: i === 0 ? "#47AFC1" : "#B9CDD6",
+                    borderTop: "1px solid #132733",
+                    borderBottom: "1px solid #132733",
+                    borderLeft: i === 0 ? "none" : "1px dashed #2A4A58",
                   }}
                 >
-                  <Clock size={26} style={{ color: "var(--rad-accent-text)" }} />
-                  <p className="text-base font-medium m-0" style={{ color: "var(--rad-ink)" }}>
-                    Planned Milestone — Not Yet Implemented
-                  </p>
-                  <p className="text-sm m-0 max-w-md leading-relaxed" style={{ color: "var(--rad-ink-secondary)" }}>
-                    Sutryn never simulates unbuilt clinical features in screenshots. Procedural phase
-                    tracking (#8), interactive GLTF reference anatomy (#9), and human-reviewed Sentinel
-                    checkpoints (#10) are next on the engineering roadmap.
-                  </p>
+                  {stage}
+                </span>
+                {i < 4 && <ArrowRight size={12} style={{ color: "#2A4A58", margin: "0 6px" }} />}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Connected intelligence — capability chapters over approved media */}
+        <section
+          id="intelligence"
+          className="max-w-6xl mx-auto px-4 md:px-6 py-14 md:py-20 border-t scroll-mt-14"
+          style={{ borderColor: "#132733" }}
+        >
+          <h2
+            className="m-0 mb-10"
+            style={{ fontFamily: "var(--font-display)", fontSize: "clamp(26px, 3.6vw, 38px)", fontWeight: 400 }}
+          >
+            One procedure. Three dimensions of intelligence.
+          </h2>
+          <div className="grid md:grid-cols-3 gap-8 md:gap-10">
+            {CHAPTERS.map((ch) => (
+              <motion.div
+                key={ch.id}
+                {...(reduceMotion
+                  ? {}
+                  : {
+                      initial: { opacity: 0, y: 14 },
+                      whileInView: { opacity: 1, y: 0 },
+                      viewport: { once: true, margin: "-80px" },
+                      transition: { duration: 0.55, ease: [0.22, 1, 0.36, 1] as const },
+                    })}
+                className="flex flex-col gap-3"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span style={{ color: "#47AFC1" }}>{ch.icon}</span>
+                  <span className="text-[13px] font-semibold tracking-[0.14em]" style={{ color: "#EDF5F8" }}>
+                    {ch.label}
+                  </span>
                 </div>
-              )}
+                <p className="m-0 text-[14px] leading-relaxed" style={{ color: "#B9CDD6" }}>
+                  {ch.benefit}
+                </p>
+              </motion.div>
+            ))}
+          </div>
 
-              <p className="text-[13px] leading-relaxed m-0" style={{ color: "var(--rad-ink-secondary)" }}>
-                {current.stageCaption}
-              </p>
-
-              <ul className="m-0 p-0 list-none flex flex-col gap-2 pt-2 border-t" style={{ borderColor: "var(--rad-border)" }}>
-                {current.proofPoints.map((pt) => (
-                  <li key={pt} className="flex items-start gap-2 text-[13px]" style={{ color: "var(--rad-ink)" }}>
-                    <CheckCircle2 size={14} className="shrink-0 mt-0.5" style={{ color: "var(--rad-accent-text)" }} />
-                    <span>{pt}</span>
-                  </li>
-                ))}
-              </ul>
+          {/* Demonstration media: approved permissioned footage only. Until a
+              dataset is approved, present the campaign imagery and a concise
+              capability explanation — synthetic test cards never dominate. */}
+          <div className="mt-10 rounded-2xl overflow-hidden" style={{ background: "#0B171F", border: "1px solid #2A4A58" }}>
+            <div className="grid md:grid-cols-2">
+              <div
+                className="relative min-h-[260px]"
+                style={{ background: "radial-gradient(110% 130% at 30% 30%, #10212B 0%, #0B171F 55%, #071015 100%)" }}
+              >
+                {BRAND_HERO_SRC && (
+                  <img
+                    src={BRAND_HERO_SRC}
+                    alt="Surgical instrument detail"
+                    className="absolute inset-0 w-full h-full object-cover"
+                    style={{ objectPosition: "60% 45%" }}
+                  />
+                )}
+              </div>
+              <div className="p-6 md:p-8 flex flex-col gap-4 justify-center">
+                <p className="m-0 text-[14px] leading-relaxed" style={{ color: "#B9CDD6" }}>
+                  Sutryn works across the full arc of a recorded session: procedural observations with
+                  source-linked context, case-bounded retrieval that returns to the exact moment, and
+                  evidence-backed checkpoints that keep human judgment in control.
+                </p>
+                <p className="m-0 text-[13px] leading-relaxed" style={{ color: "#7FA1B0" }}>
+                  The interactive demonstration runs on an explicitly approved example dataset. Recordings
+                  and cases you add stay private to your workspace.
+                </p>
+                {hasExample && (
+                  <Link
+                    to="/cases"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-medium no-underline hover:underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded w-fit"
+                    style={{ color: "#47AFC1" }}
+                  >
+                    View the example in the workspace
+                    <ArrowRight size={13} />
+                  </Link>
+                )}
+              </div>
             </div>
           </div>
         </section>
 
-        {/* 04 — CLOSING CTA & TRUTHFUL FOOTER */}
+        {/* Workflow — BEFORE / DURING / AFTER */}
         <section
-          className="border-t py-14 lg:py-16"
-          style={{ background: "var(--rad-inspector)", borderColor: "var(--rad-border)" }}
+          id="technology"
+          className="max-w-6xl mx-auto px-4 md:px-6 py-14 md:py-20 border-t scroll-mt-14"
+          style={{ borderColor: "#132733" }}
         >
-          <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center flex flex-col items-center gap-5">
+          <h2
+            className="m-0 mb-10"
+            style={{ fontFamily: "var(--font-display)", fontSize: "clamp(26px, 3.6vw, 38px)", fontWeight: 400 }}
+          >
+            One continuous experience — before, during and after.
+          </h2>
+          <div className="flex flex-col gap-10">
+            {[
+              {
+                phase: "BEFORE",
+                title: "Prepare with context.",
+                line: "Case briefing, preparation objectives and relevant reference information.",
+                img: workspacePreviewImg,
+                alt: "Sutryn case library workspace",
+              },
+              {
+                phase: "DURING",
+                title: "Stay connected to what matters.",
+                line: "Procedural observations, source-linked memory, anatomical context and conversational workspace interaction on recorded sessions.",
+                img: workspaceMediaImg,
+                alt: "Sutryn review stage with source footage and evidence",
+              },
+              {
+                phase: "AFTER",
+                title: "Turn experience into knowledge.",
+                line: "Captured evidence, human-reviewed checkpoints and persistent session reports.",
+                img: workspacePreviewImg,
+                alt: "Sutryn session report and review records",
+              },
+            ].map((step, i) => (
+              <div
+                key={step.phase}
+                className={`grid md:grid-cols-2 gap-6 md:gap-10 items-center ${i % 2 === 1 ? "md:[&>*:first-child]:order-2" : ""}`}
+              >
+                <img src={step.img} alt={step.alt} loading="lazy" className="w-full rounded-xl" style={{ border: "1px solid #1D3340" }} />
+                <div className="flex flex-col gap-2.5">
+                  <span className="text-[11px] font-semibold tracking-[0.24em] uppercase" style={{ color: "#47AFC1" }}>
+                    {step.phase}
+                  </span>
+                  <span style={{ fontFamily: "var(--font-display)", fontSize: "clamp(20px, 2.6vw, 28px)", color: "#EDF5F8" }}>
+                    {step.title}
+                  </span>
+                  <p className="m-0 text-[14px] leading-relaxed max-w-md" style={{ color: "#B9CDD6" }}>
+                    {step.line}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="mt-8 m-0 text-[13px] max-w-2xl leading-relaxed" style={{ color: "#7FA1B0" }}>
+            Today Sutryn operates on recorded sessions for review and education. Real-time operating-room
+            assistance is our broader development direction and is not claimed as currently available.
+          </p>
+        </section>
+
+        {/* Closing brand statement — full-width editorial */}
+        <section
+          className="w-full py-24 md:py-32 border-t"
+          style={{ borderColor: "#132733", background: "radial-gradient(110% 120% at 50% 100%, #10212B 0%, #071015 70%)" }}
+        >
+          <div className="max-w-4xl mx-auto px-4 md:px-6 text-center flex flex-col items-center gap-6">
             <h2
-              className="m-0 leading-tight"
-              style={{
-                fontFamily: "var(--font-display)",
-                fontStyle: "italic",
-                fontWeight: 400,
-                fontSize: "clamp(2rem, 4vw, 3.2rem)",
-                color: "var(--rad-ink)",
-              }}
+              className="m-0"
+              style={{ fontFamily: "var(--font-display)", fontSize: "clamp(28px, 4.2vw, 46px)", lineHeight: 1.14, fontWeight: 400, color: "#EDF5F8" }}
             >
-              See what the operating room can remember.
+              What is learned in one operating room should have the potential to benefit the next.
             </h2>
-            <p className="text-sm sm:text-base m-0 max-w-xl leading-relaxed" style={{ color: "var(--rad-ink-secondary)" }}>
-              Create a simulation case, upload a real recording, extract source-timed frames, and
-              verify every retrieved moment against the original video.
+            <p className="m-0 text-[14px] tracking-wide" style={{ color: "#B9CDD6" }}>
+              Preserving knowledge. Strengthening awareness. Building toward safer surgery.
             </p>
-            <div className="flex flex-wrap justify-center gap-3 pt-1">
-              <Link
-                to="/cases"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium no-underline transition-colors hover:bg-[#3A99AA]"
-                style={{ background: "var(--rad-accent)", color: "#041015" }}
-              >
-                <span>Open Case Library</span>
-                <ArrowRight size={15} />
-              </Link>
-              <Link
-                to="/cases/new"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium no-underline transition-colors hover:bg-[#152B37]"
-                style={{
-                  background: "var(--rad-surface)",
-                  color: "var(--rad-ink)",
-                  border: "1px solid var(--rad-border-strong)",
-                }}
-              >
-                <span>Upload Simulation Recording</span>
-              </Link>
-            </div>
+            <Link
+              to="/cases"
+              className="inline-flex items-center gap-1.5 rounded-lg text-[14px] font-medium no-underline transition-colors hover:bg-[#5AC3D4] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "#47AFC1", color: "#071015", padding: "11px 22px" }}
+            >
+              Open workspace
+              <ArrowRight size={15} />
+            </Link>
           </div>
         </section>
       </main>
 
-      <footer
-        className="border-t py-6 px-4 sm:px-6 text-xs"
-        style={{ background: "var(--rad-canvas)", borderColor: "var(--rad-border)", color: "var(--rad-ink-muted)" }}
-      >
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-          <span>
-            SUTRYN · Simulation &amp; educational prototype only — unauthenticated local development server. Never upload real patient data.
-          </span>
-          <span style={{ fontFamily: "var(--font-mono)" }}>
-            Foundation: IBM Bob · Extended: Z.ai
-          </span>
+      {/* Footer */}
+      <footer className="border-t" style={{ borderColor: "#132733" }}>
+        <div className="max-w-6xl mx-auto px-4 md:px-6 py-6 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              {BRAND_LOGOMARK_SRC && <img src={BRAND_LOGOMARK_SRC} alt="" className="h-5 w-auto" />}
+              <span style={{ fontFamily: "var(--font-display)", fontSize: 16, letterSpacing: "0.14em", color: "#EDF5F8" }}>
+                SUTRYN
+              </span>
+            </span>
+            <div className="flex items-center gap-4">
+              <Link to="/cases" className="text-xs no-underline" style={{ color: "#B9CDD6" }}>
+                Case Library
+              </Link>
+              <a href="#platform" className="text-xs no-underline" style={{ color: "#B9CDD6" }}>
+                Platform
+              </a>
+            </div>
+          </div>
+          <p className="m-0 text-xs leading-relaxed" style={{ color: "#7FA1B0" }}>
+            {FOOTER_DISCLOSURE}
+          </p>
+          <p className="m-0 text-[11px]" style={{ color: "#7FA1B0" }}>
+            Reference anatomy: BodyParts3D/Anatomography, DBCLS — CC BY 4.0.
+          </p>
         </div>
       </footer>
     </div>
   );
 }
+
+export default LandingPage;

@@ -1,19 +1,35 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, Film, Plus, RefreshCw, Search, X } from "lucide-react";
-import type { Case } from "../lib/types";
+import {
+  Eye,
+  Film,
+  Grid3x3,
+  List,
+  MoreVertical,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import { casesApi } from "../lib/api";
-import { HaloSegmented } from "../components/ui/halo-segmented";
+import type { Case } from "../lib/types";
 
 type LoadState = "loading" | "error" | "ready";
-type FilterTab = "all" | "processed" | "unprocessed";
+type Classification = "standard" | "example" | "development_fixture";
+type SortKey = "recent" | "newest" | "title" | "duration";
+type ViewMode = "grid" | "list";
+
+const RESUME_KEY = "sutryn.recentCaseId";
+const POSITIONS_KEY = "sutryn.recentPositions";
+const VIEW_KEY = "sutryn.libraryView";
+
+const DISCLOSURE =
+  "For research, education and evaluation. Not intended for clinical decision-making. Do not upload identifiable patient data.";
 
 function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 function formatDuration(seconds: number | null): string {
@@ -23,441 +39,706 @@ function formatDuration(seconds: number | null): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function caseStatusSummary(c: Case): { label: string; dotColor: string; textColor: string } {
+/**
+ * User-facing case status derived from REAL server state. Media validation
+ * and AI analysis are deliberately separate: a validated recording is not
+ * necessarily an analyzed case, and deterministic preprocessing is never
+ * presented as successful AI analysis.
+ */
+function libraryStatus(c: Case): { label: string; fg: string; bg: string } {
   if (c.media_status === "empty") {
-    return { label: "No recording", dotColor: "#64748B", textColor: "var(--rad-ink-muted)" };
+    return { label: "Awaiting recording", fg: "var(--rad-ink-secondary, #B9CDD6)", bg: "rgba(127,161,176,0.14)" };
   }
   if (c.media_status === "failed") {
-    return { label: "Validation failed", dotColor: "#EF4444", textColor: "#FCA5A5" };
-  }
-  if (c.analysis_status === "indexed") {
-    return { label: "AI indexed", dotColor: "#10B981", textColor: "#6EE7B7" };
+    return { label: "Needs attention", fg: "#FCA5A5", bg: "rgba(239,68,68,0.14)" };
   }
   if (c.analysis_status === "processing") {
-    return { label: "Processing", dotColor: "#47AFC1", textColor: "var(--rad-accent-text)" };
+    return { label: "Processing", fg: "var(--rad-accent-text, #6FC3D4)", bg: "var(--rad-accent-soft, rgba(42,122,143,0.18))" };
+  }
+  if (c.analysis_status === "indexed") {
+    return { label: "Ready for review", fg: "#6EE7B7", bg: "rgba(16,185,129,0.14)" };
   }
   if (c.analysis_status === "preprocessed_no_ai") {
-    return { label: "Preprocessed · AI offline", dotColor: "#47AFC1", textColor: "var(--rad-ink-secondary)" };
+    return { label: "Limited analysis", fg: "#FBD38D", bg: "rgba(239,169,68,0.14)" };
   }
-  return { label: "Media verified", dotColor: "#47AFC1", textColor: "var(--rad-ink-secondary)" };
+  return { label: "Ready to analyze", fg: "var(--rad-ink-secondary, #B9CDD6)", bg: "rgba(127,161,176,0.14)" };
 }
 
-function CaseThumbnail({ posterUrl, title, className }: { posterUrl: string | null; title: string; className?: string }) {
-  if (posterUrl) {
-    return (
-      <div
-        className={`relative overflow-hidden rounded-lg shrink-0 ${className ?? ""}`}
-        style={{ background: "#04080C", border: "1px solid var(--rad-border)" }}
-      >
+const STATUS_FILTERS = [
+  { value: "all", label: "All statuses" },
+  { value: "awaiting", label: "Awaiting recording" },
+  { value: "ready", label: "Ready to analyze" },
+  { value: "processing", label: "Processing" },
+  { value: "review", label: "Ready for review" },
+  { value: "limited", label: "Limited analysis" },
+  { value: "attention", label: "Needs attention" },
+] as const;
+
+function statusFilterValue(c: Case): string {
+  if (c.media_status === "empty") return "awaiting";
+  if (c.media_status === "failed") return "attention";
+  if (c.analysis_status === "processing") return "processing";
+  if (c.analysis_status === "indexed") return "review";
+  if (c.analysis_status === "preprocessed_no_ai") return "limited";
+  return "ready";
+}
+
+/** 16:9 preview with graceful image-error fallback (never substitutes
+ * unrelated imagery for missing footage). */
+function CasePreview({ posterUrl, title }: { posterUrl: string | null; title: string }) {
+  const [failed, setFailed] = useState(false);
+  const showImage = posterUrl && !failed;
+  return (
+    <span
+      className="relative block w-full overflow-hidden"
+      style={{ aspectRatio: "16/9", background: "#04080C", border: "1px solid var(--rad-border, #1D3340)" }}
+    >
+      {showImage ? (
         <img
-          src={posterUrl}
+          src={posterUrl ?? undefined}
           alt={`Preview frame for ${title}`}
-          className="w-full h-full object-cover block"
           loading="lazy"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover block"
         />
-      </div>
-    );
+      ) : (
+        <span className="absolute inset-0 flex items-center justify-center">
+          <Film size={18} style={{ color: "var(--rad-ink-muted, #7FA1B0)" }} aria-hidden="true" />
+        </span>
+      )}
+    </span>
+  );
+}
+
+function safeParse<T>(raw: string | null, fallback: T): T {
+  try {
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
   }
-  return (
-    <div
-      className={`relative overflow-hidden rounded-lg shrink-0 flex items-center justify-center ${className ?? ""}`}
-      style={{ background: "#050B0F", border: "1px solid var(--rad-border)", color: "var(--rad-ink-muted)" }}
-      aria-hidden="true"
-    >
-      <Film size={16} className="opacity-55" />
-    </div>
-  );
-}
-
-function FeaturedCaseCard({ c }: { c: Case }) {
-  const status = caseStatusSummary(c);
-  return (
-    <Link
-      to={`/cases/${c.id}`}
-      className="group grid grid-cols-1 md:grid-cols-[320px_1fr] gap-5 rounded-2xl p-4 sm:p-5 no-underline transition-colors duration-150 hover:border-[#47AFC1]/60 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-      style={{
-        background: "var(--rad-inspector)",
-        border: "1px solid var(--rad-border-strong)",
-      }}
-    >
-      <CaseThumbnail posterUrl={c.poster_url} title={c.title} className="w-full aspect-video" />
-
-      <div className="flex flex-col justify-between gap-4 min-w-0 py-0.5">
-        <div className="flex flex-col gap-2 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className="text-[11px] font-medium tracking-wider uppercase"
-              style={{ color: "var(--rad-accent-text)", fontFamily: "var(--font-mono)" }}
-            >
-              Latest Processed Case
-            </span>
-            {c.procedure_type && (
-              <span
-                className="text-xs font-medium px-2.5 py-0.5 rounded-full"
-                style={{ background: "var(--rad-accent-soft)", color: "var(--rad-accent-text)" }}
-              >
-                {c.procedure_type}
-              </span>
-            )}
-          </div>
-
-          <h2
-            className="text-xl sm:text-2xl font-semibold m-0 leading-snug tracking-tight"
-            style={{ color: "var(--rad-ink)" }}
-          >
-            {c.title}
-          </h2>
-
-          {c.description && (
-            <p className="text-sm m-0 line-clamp-2 leading-relaxed" style={{ color: "var(--rad-ink-secondary)" }}>
-              {c.description}
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t" style={{ borderColor: "var(--rad-border)" }}>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: status.textColor }}>
-              <span className="w-1.5 h-1.5 rounded-full" style={{ background: status.dotColor }} />
-              {status.label}
-            </span>
-            <span className="tabular-nums" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
-              {c.asset_count} {c.asset_count === 1 ? "recording" : "recordings"} · {formatDuration(c.total_duration_seconds)}
-            </span>
-            {c.indexed_event_count > 0 && (
-              <span className="tabular-nums" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
-                {c.indexed_event_count} indexed events
-              </span>
-            )}
-          </div>
-
-          <span
-            className="inline-flex items-center gap-1.5 text-[13px] font-medium transition-transform duration-150 group-hover:translate-x-0.5"
-            style={{ color: "var(--rad-accent-text)" }}
-          >
-            <span>Open workspace</span>
-            <ArrowRight size={14} />
-          </span>
-        </div>
-      </div>
-    </Link>
-  );
-}
-
-function CaseRow({ c }: { c: Case }) {
-  const status = caseStatusSummary(c);
-  return (
-    <Link
-      to={`/cases/${c.id}`}
-      className="group flex items-center gap-3.5 sm:gap-4 px-3.5 sm:px-4 py-3 rounded-xl no-underline transition-colors duration-150 hover:bg-[#10212B] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-      style={{
-        background: "var(--rad-inspector)",
-        border: "1px solid var(--rad-border)",
-      }}
-    >
-      <CaseThumbnail
-        posterUrl={c.poster_url}
-        title={c.title}
-        className="w-20 sm:w-28 aspect-video"
-      />
-
-      <div className="flex-1 min-w-0 flex flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <p className="font-medium text-sm sm:text-[15px] truncate m-0" style={{ color: "var(--rad-ink)" }}>
-            {c.title}
-          </p>
-          {c.procedure_type && (
-            <span
-              className="text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0"
-              style={{ background: "rgba(127, 161, 176, 0.14)", color: "var(--rad-ink-secondary)" }}
-            >
-              {c.procedure_type}
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <span className="inline-flex items-center gap-1.5" style={{ color: status.textColor }}>
-            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: status.dotColor }} />
-            {status.label}
-          </span>
-          <span className="tabular-nums" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
-            {c.asset_count} {c.asset_count === 1 ? "rec" : "recs"} · {formatDuration(c.total_duration_seconds)}
-          </span>
-          {c.indexed_event_count > 0 && (
-            <span className="hidden sm:inline tabular-nums" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
-              {c.indexed_event_count} events
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="hidden sm:flex flex-col items-end gap-1 shrink-0">
-        <span
-          className="text-xs tabular-nums"
-          style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}
-        >
-          {formatDate(c.created_at)}
-        </span>
-        <span
-          className="text-xs opacity-60 group-hover:opacity-100 transition-opacity"
-          style={{ color: "var(--rad-accent-text)" }}
-        >
-          Open →
-        </span>
-      </div>
-    </Link>
-  );
 }
 
 export function CasesPage() {
-  const [cases, setCases] = useState<Case[]>([]);
-  const [loadState, setLoadState] = useState<LoadState>("loading");
-  const [errorMsg, setErrorMsg] = useState("");
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<FilterTab>("all");
+  const [state, setState] = useState<LoadState>("loading");
+  const [allCases, setAllCases] = useState<Case[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  function fetchCases() {
-    setLoadState("loading");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [procedureFilter, setProcedureFilter] = useState<string>("all");
+  const [classification, setClassification] = useState<Classification>("standard");
+  const [sort, setSort] = useState<SortKey>("recent");
+  const [view, setView] = useState<ViewMode>(() => {
+    const saved = window.localStorage.getItem(VIEW_KEY);
+    return saved === "list" ? "list" : "grid";
+  });
+
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const load = useCallback(() => {
+    setState("loading");
+    setLoadError(null);
     casesApi
-      .list()
-      .then((data) => {
-        setCases(data);
-        setLoadState("ready");
+      .list(classification)
+      .then((rows) => {
+        setAllCases(rows);
+        setState("ready");
       })
-      .catch((err: Error) => {
-        setErrorMsg(err.message);
-        setLoadState("error");
+      .catch((e: Error) => {
+        setLoadError(e.message || "The case service is unavailable right now.");
+        setState("error");
       });
-  }
+  }, [classification]);
 
   useEffect(() => {
-    fetchCases();
-  }, []);
+    load();
+  }, [load]);
 
-  const filteredCases = useMemo(() => {
+  useEffect(() => {
+    window.localStorage.setItem(VIEW_KEY, view);
+  }, [view]);
+
+  // Close the context menu on outside interaction
+  useEffect(() => {
+    if (menuFor === null) return;
+    const close = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuFor(null);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menuFor]);
+
+  const procedures = useMemo(() => {
+    const values = new Set<string>();
+    for (const c of allCases) if (c.procedure_type) values.add(c.procedure_type);
+    return ["all", ...Array.from(values).sort()];
+  }, [allCases]);
+
+  const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return cases.filter((c) => {
-      if (filter === "processed" && c.analysis_status !== "preprocessed_no_ai" && c.analysis_status !== "indexed") {
-        return false;
+    let rows = allCases.filter((c) => {
+      if (q) {
+        const hay = `${c.title} ${c.procedure_type ?? ""} ${c.description ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-      if (filter === "unprocessed" && (c.analysis_status === "preprocessed_no_ai" || c.analysis_status === "indexed")) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        c.title.toLowerCase().includes(q) ||
-        (c.procedure_type ?? "").toLowerCase().includes(q) ||
-        (c.description ?? "").toLowerCase().includes(q)
-      );
+      if (statusFilter !== "all" && statusFilterValue(c) !== statusFilter) return false;
+      if (procedureFilter !== "all" && (c.procedure_type ?? "all") !== procedureFilter) return false;
+      return true;
     });
-  }, [cases, search, filter]);
+    rows = [...rows].sort((a, b) => {
+      switch (sort) {
+        case "newest":
+          return a.created_at < b.created_at ? 1 : -1;
+        case "title":
+          return a.title.localeCompare(b.title);
+        case "duration":
+          return (b.total_duration_seconds ?? 0) - (a.total_duration_seconds ?? 0);
+        default:
+          return a.updated_at < b.updated_at ? 1 : -1;
+      }
+    });
+    return rows;
+  }, [allCases, search, statusFilter, procedureFilter, sort]);
 
-  const showFeatured = !search.trim() && filter === "all";
-  const featuredCase = showFeatured ? filteredCases.find((c) => c.poster_url !== null) ?? null : null;
-  const remainingCases = featuredCase
-    ? filteredCases.filter((c) => c.id !== featuredCase.id)
-    : filteredCases;
+  const filtersActive = search.trim() !== "" || statusFilter !== "all" || procedureFilter !== "all";
+
+  // Resume review — local browser preference only, never described as synced
+  const [resume, setResume] = useState<{ case: Case; positionSeconds: number } | null>(null);
+  useEffect(() => {
+    if (state !== "ready") return;
+    const recentId = window.localStorage.getItem(RESUME_KEY);
+    if (!recentId) {
+      setResume(null);
+      return;
+    }
+    // Prefer the record from the loaded surface; otherwise fetch by id so a
+    // filtered-out recent case still resumes correctly.
+    const local = allCases.find((c) => c.id === recentId);
+    if (local) {
+      const positions = safeParse<Record<string, number>>(window.localStorage.getItem(POSITIONS_KEY), {});
+      setResume({ case: local, positionSeconds: positions[recentId] ?? 0 });
+      return;
+    }
+    casesApi
+      .get(recentId)
+      .then((c) => {
+        const positions = safeParse<Record<string, number>>(window.localStorage.getItem(POSITIONS_KEY), {});
+        setResume({ case: c, positionSeconds: positions[recentId] ?? 0 });
+      })
+      .catch(() => {
+        // Deleted or inaccessible — clear the stale reference without errors
+        window.localStorage.removeItem(RESUME_KEY);
+        setResume(null);
+      });
+  }, [state, allCases]);
+
+  async function handleRename(e: React.FormEvent) {
+    if (!renaming) return;
+    e.preventDefault();
+    const title = renaming.title.trim();
+    if (!title) return;
+    try {
+      await casesApi.update(renaming.id, { title });
+      setRenaming(null);
+      setActionError(null);
+      load();
+    } catch (err) {
+      setActionError((err as Error).message || "Rename failed on the server.");
+    }
+  }
+
+  const gridThumb = (c: Case) => <CasePreview posterUrl={c.poster_url} title={c.title} />;
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 flex flex-col gap-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
+    <div
+      className="min-h-screen flex flex-col"
+      style={{ background: "var(--rad-canvas, #04080C)", color: "var(--rad-ink, #E7F0F4)", fontFamily: "var(--font-ui)" }}
+    >
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 md:px-6 py-8">
+        {/* Title + toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
           <h1
-            className="m-0 leading-tight"
-            style={{
-              color: "var(--rad-ink)",
-              fontFamily: "var(--font-display)",
-              fontSize: "clamp(2rem, 4vw, 2.75rem)",
-              fontWeight: 400,
-              letterSpacing: "-0.015em",
-            }}
+            className="m-0"
+            style={{ fontFamily: "var(--font-serif, Georgia, serif)", fontSize: "clamp(24px, 3.2vw, 32px)", fontWeight: 500 }}
           >
-            Cases
+            Case Library
           </h1>
-          <p className="text-sm mt-1 m-0" style={{ color: "var(--rad-ink-secondary)" }}>
-            Simulation recordings, extracted source frames, and case-isolated evidence sessions.
-          </p>
+          <span className="text-xs tabular-nums" style={{ color: "var(--rad-ink-muted, #7FA1B0)", fontFamily: "var(--font-mono)" }}>
+            {filtered.length} {filtered.length === 1 ? "case" : "cases"}
+            {filtersActive ? ` of ${allCases.length}` : ""}
+          </span>
         </div>
+        <p className="m-0 mb-5 text-[13px]" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+          Recorded training sessions with source-linked evidence. {DISCLOSURE}
+        </p>
 
-        <Link
-          to="/cases/new"
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[13px] font-medium no-underline shrink-0 transition-colors hover:bg-[#3A99AA] outline-none focus-visible:ring-2 focus-visible:ring-[#88D9E6]"
-          style={{
-            background: "var(--rad-accent)",
-            color: "#041015",
-          }}
-        >
-          <Plus size={15} />
-          <span>New Case</span>
-        </Link>
-      </div>
-
-      {/* Real Search & Filter Controls (shown only when real cases exist) */}
-      {loadState === "ready" && cases.length > 0 && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div
-            className="flex items-center gap-2 rounded-xl px-3 py-2 flex-1 max-w-md transition-colors focus-within:border-[#47AFC1]"
-            style={{ background: "var(--rad-inspector)", border: "1px solid var(--rad-border)" }}
+        {/* Resume review */}
+        {resume && (
+          <Link
+            to={`/cases/${resume.case.id}`}
+            className="mb-5 flex items-center gap-4 p-3 rounded-xl no-underline transition-colors hover:bg-[#122733] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+            style={{ background: "rgba(7, 16, 21, 0.92)", border: "1px solid var(--rad-border-strong, #2A4A58)" }}
           >
-            <Search size={15} style={{ color: "var(--rad-ink-muted)" }} className="shrink-0" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter by case title or procedure…"
-              aria-label="Filter cases"
-              className="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm"
-              style={{ color: "var(--rad-ink)" }}
-            />
-            {search && (
+            <span className="shrink-0 w-24" style={{ aspectRatio: "16/9" }}>
+              {resume.case.poster_url ? (
+                <img
+                  src={resume.case.poster_url}
+                  alt=""
+                  className="w-full h-full object-cover block rounded-lg"
+                  style={{ border: "1px solid var(--rad-border)" }}
+                />
+              ) : (
+                <span className="w-full h-full flex items-center justify-center rounded-lg" style={{ background: "#04080C", border: "1px solid var(--rad-border)" }}>
+                  <Play size={16} style={{ color: "var(--rad-ink-muted)" }} />
+                </span>
+              )}
+            </span>
+            <span className="min-w-0 flex flex-col gap-0.5">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+                Continue reviewing
+              </span>
+              <span className="text-[14px] font-medium truncate" style={{ color: "var(--rad-ink, #E7F0F4)" }}>
+                {resume.case.title}
+              </span>
+              <span className="text-xs" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+                {resume.positionSeconds > 0 ? `Paused near ${formatDuration(resume.positionSeconds)}` : "Not started"} · saved in this browser
+              </span>
+            </span>
+            <span className="ml-auto shrink-0 inline-flex items-center gap-1 text-[13px] font-medium" style={{ color: "var(--rad-accent-text, #6FC3D4)" }}>
+              <Play size={13} /> Resume
+            </span>
+          </Link>
+        )}
+
+        {/* Toolbar */}
+        <div
+          className="rounded-xl p-3 mb-5 flex flex-col gap-2.5"
+          style={{ background: "rgba(7, 16, 21, 0.92)", border: "1px solid var(--rad-border, #1D3340)" }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }} />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search title, procedure or notes"
+                aria-label="Search cases"
+                className="w-full text-[13px] pl-8 pr-2.5 py-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                style={{ background: "var(--rad-surface, #0C1C26)", border: "1px solid var(--rad-border)", color: "var(--rad-ink)" }}
+              />
+            </div>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+              className="text-[13px] px-2.5 py-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] cursor-pointer"
+              style={{ background: "var(--rad-surface, #0C1C26)", border: "1px solid var(--rad-border)", color: "var(--rad-ink)" }}
+            >
+              {STATUS_FILTERS.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={procedureFilter}
+              onChange={(e) => setProcedureFilter(e.target.value)}
+              aria-label="Filter by procedure"
+              className="text-[13px] px-2.5 py-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] cursor-pointer max-w-[160px]"
+              style={{ background: "var(--rad-surface, #0C1C26)", border: "1px solid var(--rad-border)", color: "var(--rad-ink)" }}
+            >
+              <option value="all">All procedures</option>
+              {procedures.slice(1).map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as SortKey)}
+              aria-label="Sort cases"
+              className="text-[13px] px-2.5 py-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] cursor-pointer"
+              style={{ background: "var(--rad-surface, #0C1C26)", border: "1px solid var(--rad-border)", color: "var(--rad-ink)" }}
+            >
+              <option value="recent">Recently updated</option>
+              <option value="newest">Newest created</option>
+              <option value="title">Title A–Z</option>
+              <option value="duration">Longest duration</option>
+            </select>
+            <div className="flex items-center rounded-lg overflow-hidden" role="group" aria-label="View mode">
+              {(["grid", "list"] as ViewMode[]).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setView(v)}
+                  aria-pressed={view === v}
+                  aria-label={`${v} view`}
+                  className="inline-flex items-center justify-center w-8 h-8 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                  style={{
+                    background: view === v ? "var(--rad-surface-elevated, #122733)" : "var(--rad-surface, #0C1C26)",
+                    color: view === v ? "var(--rad-accent-text, #6FC3D4)" : "var(--rad-ink-muted, #7FA1B0)",
+                    border: "1px solid var(--rad-border)",
+                  }}
+                >
+                  {v === "grid" ? <Grid3x3 size={14} /> : <List size={14} />}
+                </button>
+              ))}
+            </div>
+            {filtersActive && (
               <button
                 type="button"
-                onClick={() => setSearch("")}
-                aria-label="Clear filter"
-                className="p-0.5 rounded bg-transparent border-0 cursor-pointer hover:text-[#EDF5F8]"
-                style={{ color: "var(--rad-ink-muted)" }}
+                onClick={() => {
+                  setSearch("");
+                  setStatusFilter("all");
+                  setProcedureFilter("all");
+                }}
+                className="inline-flex items-center gap-1 text-xs px-2 py-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                style={{ background: "transparent", border: "none", color: "var(--rad-accent-text, #6FC3D4)" }}
               >
-                <X size={14} />
+                <X size={12} /> Reset filters
               </button>
             )}
           </div>
-
-          <div className="w-full sm:w-auto sm:min-w-[290px]">
-            <HaloSegmented
-              value={filter}
-              onValueChange={(v) => setFilter(v as FilterTab)}
-              ariaLabel="Filter cases by processing status"
-              items={[
-                { value: "all", label: `All (${cases.length})` },
-                { value: "processed", label: "Processed" },
-                { value: "unprocessed", label: "Unprocessed" },
-              ]}
-            />
+          {/* Classification segmented */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+              Collection
+            </span>
+            {(
+              [
+                { v: "standard", label: "Standard library" },
+                { v: "example", label: "Examples" },
+                { v: "development_fixture", label: "Development" },
+              ] as { v: Classification; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.v}
+                type="button"
+                onClick={() => setClassification(opt.v)}
+                aria-pressed={classification === opt.v}
+                className="text-xs px-2.5 py-0.5 rounded-full cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                style={{
+                  background: classification === opt.v ? "var(--rad-accent-soft, rgba(42,122,143,0.18))" : "transparent",
+                  border: `1px solid ${classification === opt.v ? "var(--rad-accent)" : "var(--rad-border)"}`,
+                  color: classification === opt.v ? "var(--rad-accent-text, #6FC3D4)" : "var(--rad-ink-secondary, #B9CDD6)",
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={load}
+              aria-label="Refresh cases"
+              className="ml-auto inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer transition-colors hover:bg-[#152B37] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary, #B9CDD6)" }}
+            >
+              <RefreshCw size={13} />
+            </button>
           </div>
         </div>
-      )}
 
-      {/* Loading */}
-      {loadState === "loading" && (
-        <div
-          className="flex items-center justify-center py-20"
-          aria-live="polite"
-          aria-busy="true"
-        >
-          <span className="text-sm" style={{ color: "var(--rad-ink-muted)" }}>
-            Loading case library…
-          </span>
-        </div>
-      )}
-
-      {/* Error */}
-      {loadState === "error" && (
-        <div
-          className="rounded-xl px-5 py-4 text-sm flex flex-wrap items-center justify-between gap-3"
-          style={{
-            background: "rgba(239, 68, 68, 0.10)",
-            border: "1px solid rgba(239, 68, 68, 0.28)",
-            color: "#FCA5A5",
-          }}
-          role="alert"
-        >
-          <div>
-            <p className="font-medium m-0">Failed to load cases</p>
-            <p className="mt-1 text-xs m-0" style={{ color: "var(--rad-ink-secondary)" }}>
-              {errorMsg}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={fetchCases}
-            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer"
-            style={{
-              background: "var(--rad-surface-elevated)",
-              color: "var(--rad-ink)",
-              border: "1px solid var(--rad-border)",
-            }}
-          >
-            <RefreshCw size={12} />
-            <span>Retry</span>
-          </button>
-        </div>
-      )}
-
-      {/* Empty */}
-      {loadState === "ready" && cases.length === 0 && (
-        <div
-          className="rounded-2xl px-6 py-16 flex flex-col items-center text-center gap-3"
-          style={{ background: "var(--rad-inspector)", border: "1px solid var(--rad-border)" }}
-        >
+        {actionError && (
           <div
-            className="w-12 h-12 rounded-xl flex items-center justify-center"
-            style={{ background: "var(--rad-surface)", border: "1px solid var(--rad-border)", color: "var(--rad-accent-text)" }}
+            className="mb-4 text-[13px] px-3 py-2 rounded-lg"
+            style={{ color: "#FCA5A5", background: "rgba(239,68,68,0.10)", border: "1px solid rgba(239,68,68,0.25)" }}
+            role="alert"
           >
-            <Film size={22} />
+            {actionError}
           </div>
-          <p className="text-base font-medium m-0" style={{ color: "var(--rad-ink)" }}>
-            No cases yet
-          </p>
-          <p className="text-sm m-0 max-w-sm leading-relaxed" style={{ color: "var(--rad-ink-secondary)" }}>
-            Upload a browser-verified MP4 (H.264) or WebM (VP8/VP9) simulation recording to create your first case.
-          </p>
-          <Link
-            to="/cases/new"
-            className="mt-2 inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-sm font-medium no-underline"
-            style={{ background: "var(--rad-accent)", color: "#041015" }}
-          >
-            <Plus size={15} />
-            <span>Create first case</span>
-          </Link>
-        </div>
-      )}
+        )}
 
-      {/* Populated Case Library */}
-      {loadState === "ready" && cases.length > 0 && (
-        filteredCases.length === 0 ? (
+        {/* States */}
+        {state === "loading" && (
+          <div className="py-16 text-center text-sm" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+            Loading cases…
+          </div>
+        )}
+        {state === "error" && (
           <div
-            className="rounded-xl px-5 py-10 text-center"
-            style={{ background: "var(--rad-inspector)", border: "1px solid var(--rad-border)" }}
+            className="py-10 text-center rounded-xl"
+            style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.25)" }}
+            role="alert"
           >
-            <p className="text-sm font-medium m-0" style={{ color: "var(--rad-ink)" }}>
-              No cases match your filter
+            <p className="m-0 text-[14px]" style={{ color: "#FCA5A5" }}>
+              {loadError ?? "The case service is unavailable."}
             </p>
             <button
               type="button"
-              onClick={() => {
-                setSearch("");
-                setFilter("all");
-              }}
-              className="mt-2 text-xs underline bg-transparent border-0 cursor-pointer"
-              style={{ color: "var(--rad-accent-text)" }}
+              onClick={load}
+              className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-colors hover:bg-[#164B5A] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+              style={{ background: "var(--rad-accent, #2A7A8F)", color: "#E7F0F4", border: "none" }}
             >
-              Reset filters
+              <RefreshCw size={13} /> Try again
             </button>
           </div>
-        ) : (
-          <div className="flex flex-col gap-5">
-            {featuredCase && <FeaturedCaseCard c={featuredCase} />}
-
-            {remainingCases.length > 0 && (
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-xs font-medium" style={{ color: "var(--rad-ink-muted)" }}>
-                    {featuredCase ? "All other cases" : `Matching cases (${remainingCases.length})`}
-                  </span>
-                  <span className="text-xs" style={{ color: "var(--rad-ink-muted)" }}>
-                    Simulation media only
-                  </span>
-                </div>
-                {remainingCases.map((c) => (
-                  <CaseRow key={c.id} c={c} />
-                ))}
-              </div>
+        )}
+        {state === "ready" && filtered.length === 0 && (
+          <div
+            className="py-14 text-center rounded-xl flex flex-col items-center gap-3"
+            style={{ background: "rgba(7, 16, 21, 0.92)", border: "1px solid var(--rad-border, #1D3340)" }}
+          >
+            {filtersActive || classification !== "standard" ? (
+              <>
+                <p className="m-0 text-[14px]" style={{ color: "var(--rad-ink-secondary, #B9CDD6)" }}>
+                  No cases match the current filters.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("");
+                    setStatusFilter("all");
+                    setProcedureFilter("all");
+                    setClassification("standard");
+                  }}
+                  className="text-[13px] px-3 py-1.5 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                  style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-accent-text, #6FC3D4)" }}
+                >
+                  Reset to standard library
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="m-0 text-[14px]" style={{ color: "var(--rad-ink-secondary, #B9CDD6)" }}>
+                  No cases yet. Create one to begin.
+                </p>
+                <Link
+                  to="/cases/new"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium no-underline"
+                  style={{ background: "var(--rad-accent, #2A7A8F)", color: "#E7F0F4" }}
+                >
+                  <Plus size={14} /> New case
+                </Link>
+              </>
             )}
           </div>
-        )
+        )}
+
+        {/* Grid view */}
+        {state === "ready" && view === "grid" && filtered.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filtered.map((c) => {
+              const st = libraryStatus(c);
+              return (
+                <div
+                  key={c.id}
+                  className="rounded-xl overflow-hidden flex flex-col relative"
+                  style={{ background: "rgba(7, 16, 21, 0.92)", border: "1px solid var(--rad-border, #1D3340)" }}
+                >
+                  <Link to={`/cases/${c.id}`} className="no-underline" aria-label={`Open ${c.title}`}>
+                    {gridThumb(c)}
+                  </Link>
+                  {/* Context menu */}
+                  <div className="absolute top-2 right-2" ref={menuFor === c.id ? menuRef : undefined}>
+                    <button
+                      type="button"
+                      aria-label={`Actions for ${c.title}`}
+                      aria-haspopup="menu"
+                      aria-expanded={menuFor === c.id}
+                      onClick={() => setMenuFor(menuFor === c.id ? null : c.id)}
+                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                      style={{ background: "rgba(4,8,12,0.75)", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary, #B9CDD6)" }}
+                    >
+                      <MoreVertical size={14} />
+                    </button>
+                    {menuFor === c.id && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 mt-1 w-44 rounded-lg overflow-hidden z-20"
+                        style={{ background: "var(--rad-surface-elevated, #122733)", border: "1px solid var(--rad-border-strong, #2A4A58)" }}
+                      >
+                        <Link
+                          to={`/cases/${c.id}`}
+                          onClick={() => setMenuFor(null)}
+                          role="menuitem"
+                          className="flex items-center gap-2 px-3 py-2 text-[13px] no-underline hover:bg-[#152B37]"
+                          style={{ color: "var(--rad-ink, #E7F0F4)" }}
+                        >
+                          <Eye size={13} /> Open case
+                        </Link>
+                        <button
+                          role="menuitem"
+                          type="button"
+                          onClick={() => {
+                            setRenaming({ id: c.id, title: c.title });
+                            setMenuFor(null);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-left hover:bg-[#152B37] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                          style={{ background: "transparent", border: "none", color: "var(--rad-ink, #E7F0F4)" }}
+                        >
+                          <Pencil size={13} /> Rename
+                        </button>
+
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-3.5 flex flex-col gap-1.5 flex-1">
+                    <Link
+                      to={`/cases/${c.id}`}
+                      className="text-[14px] font-semibold no-underline line-clamp-2 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded"
+                      style={{ color: "var(--rad-ink, #E7F0F4)" }}
+                    >
+                      {c.title}
+                    </Link>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] px-2 py-0.5 rounded-full font-medium" style={{ background: st.bg, color: st.fg }}>
+                        {st.label}
+                      </span>
+                      {c.procedure_type && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full" style={{ background: "rgba(127,161,176,0.14)", color: "var(--rad-ink-secondary, #B9CDD6)" }}>
+                          {c.procedure_type}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-xs mt-auto pt-1" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+                      <span className="inline-flex items-center gap-1">
+                        <Film size={11} /> {c.asset_count}
+                      </span>
+                      <span className="tabular-nums" style={{ fontFamily: "var(--font-mono)" }}>
+                        {formatDuration(c.total_duration_seconds)}
+                      </span>
+                      <span className="ml-auto">{formatDate(c.updated_at)}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* List view */}
+        {state === "ready" && view === "list" && filtered.length > 0 && (
+          <div className="flex flex-col gap-2">
+            {filtered.map((c) => {
+              const st = libraryStatus(c);
+              return (
+                <div
+                  key={c.id}
+                  className="relative rounded-xl p-3 flex items-center gap-3"
+                  style={{ background: "rgba(7, 16, 21, 0.92)", border: "1px solid var(--rad-border, #1D3340)" }}
+                >
+                  <Link to={`/cases/${c.id}`} className="no-underline shrink-0" aria-label={`Open ${c.title}`}>
+                    <span className="block w-28 overflow-hidden" style={{ aspectRatio: "16/9", background: "#04080C", border: "1px solid var(--rad-border)", borderRadius: 8 }}>
+                      <CasePreview posterUrl={c.poster_url} title={c.title} />
+                    </span>
+                  </Link>
+                  <Link to={`/cases/${c.id}`} className="min-w-0 flex-1 no-underline">
+                    <span className="block text-[14px] font-semibold truncate" style={{ color: "var(--rad-ink, #E7F0F4)" }}>
+                      {c.title}
+                    </span>
+                    <span className="flex items-center gap-2 mt-1 flex-wrap">
+                      <span className="text-[11px] px-2 py-0.5 rounded-full font-medium" style={{ background: st.bg, color: st.fg }}>
+                        {st.label}
+                      </span>
+                      {c.procedure_type && (
+                        <span className="text-[11px]" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+                          {c.procedure_type}
+                        </span>
+                      )}
+                      <span className="text-[11px] inline-flex items-center gap-1" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+                        <Film size={10} /> {c.asset_count}
+                      </span>
+                      <span className="text-[11px] tabular-nums" style={{ color: "var(--rad-ink-muted, #7FA1B0)", fontFamily: "var(--font-mono)" }}>
+                        {formatDuration(c.total_duration_seconds)}
+                      </span>
+                    </span>
+                  </Link>
+                  <span className="hidden sm:block text-xs shrink-0" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+                    {formatDate(c.updated_at)}
+                  </span>
+                  <div className="relative shrink-0" ref={menuFor === c.id ? menuRef : undefined}>
+                    <button
+                      type="button"
+                      aria-label={`Actions for ${c.title}`}
+                      aria-expanded={menuFor === c.id}
+                      onClick={() => setMenuFor(menuFor === c.id ? null : c.id)}
+                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                      style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary, #B9CDD6)" }}
+                    >
+                      <MoreVertical size={14} />
+                    </button>
+                    {menuFor === c.id && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 mt-1 w-44 rounded-lg overflow-hidden z-20"
+                        style={{ background: "var(--rad-surface-elevated, #122733)", border: "1px solid var(--rad-border-strong, #2A4A58)" }}
+                      >
+                        <button
+                          role="menuitem"
+                          type="button"
+                          onClick={() => {
+                            setRenaming({ id: c.id, title: c.title });
+                            setMenuFor(null);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-left hover:bg-[#152B37] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                          style={{ background: "transparent", border: "none", color: "var(--rad-ink, #E7F0F4)" }}
+                        >
+                          <Pencil size={13} /> Rename
+                        </button>
+
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </main>
+
+      {/* Rename dialog */}
+      {renaming && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Rename case">
+          <div className="absolute inset-0" style={{ background: "rgba(4,8,12,0.6)" }} onClick={() => setRenaming(null)} aria-hidden="true" />
+          <form
+            onSubmit={handleRename}
+            className="relative rounded-xl p-5 w-full max-w-sm flex flex-col gap-3"
+            style={{ background: "var(--rad-surface-elevated, #122733)", border: "1px solid var(--rad-border-strong, #2A4A58)" }}
+          >
+            <label className="text-[13px] font-medium" style={{ color: "var(--rad-ink, #E7F0F4)" }}>
+              Case title
+              <input
+                autoFocus
+                value={renaming.title}
+                onChange={(e) => setRenaming({ ...renaming, title: e.target.value })}
+                maxLength={200}
+                className="mt-1.5 w-full text-[13px] px-2.5 py-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                style={{ background: "var(--rad-surface, #0C1C26)", border: "1px solid var(--rad-border)", color: "var(--rad-ink)" }}
+              />
+            </label>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenaming(null)}
+                className="px-3 py-1.5 rounded-lg text-[13px] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary, #B9CDD6)" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-colors hover:bg-[#164B5A] outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
+                style={{ background: "var(--rad-accent, #2A7A8F)", color: "#E7F0F4", border: "none" }}
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </div>
       )}
+
+      {/* Footer disclosure */}
+      <footer className="border-t mt-auto" style={{ borderColor: "var(--rad-border, #1D3340)" }}>
+        <div className="max-w-6xl mx-auto px-4 md:px-6 py-4">
+          <p className="m-0 text-xs" style={{ color: "var(--rad-ink-muted, #7FA1B0)" }}>
+            {DISCLOSURE}
+          </p>
+        </div>
+      </footer>
     </div>
   );
 }

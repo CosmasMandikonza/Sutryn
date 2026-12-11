@@ -55,7 +55,8 @@ export interface ApiClientError extends Error {
 // ---------------------------------------------------------------------------
 
 export const casesApi = {
-  list: (): Promise<Case[]> => request("/api/cases"),
+  list: (classification?: "standard" | "example" | "development_fixture"): Promise<Case[]> =>
+    request(`/api/cases${classification ? `?classification=${classification}` : ""}`),
 
   get: (id: string): Promise<Case> => request(`/api/cases/${id}`),
 

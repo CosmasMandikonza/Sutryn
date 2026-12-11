@@ -30,10 +30,10 @@ function TopNav() {
       <div className="flex items-center gap-6 min-w-0">
         <Link
           to="/"
-          className="text-sm font-semibold tracking-[0.2em] shrink-0 no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded px-1 py-0.5"
-          style={{ color: "var(--rad-ink)", fontFamily: "var(--font-mono)" }}
+          className="shrink-0 no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1] rounded px-1 py-0.5"
+          style={{ color: "var(--rad-ink)", fontFamily: "var(--font-serif, Georgia, serif)", fontSize: 18 }}
         >
-          SUTRYN
+          Sutryn
         </Link>
 
         <div className="flex items-center gap-1 sm:gap-2">
@@ -61,22 +61,10 @@ function TopNav() {
               background: isNew ? "var(--rad-surface)" : "transparent",
             }}
           >
-            Upload
+            New case
           </Link>
         </div>
       </div>
-
-      <span
-        className="text-[11px] font-medium tracking-wider px-2 py-0.5 rounded shrink-0"
-        style={{
-          background: "rgba(127, 161, 176, 0.14)",
-          color: "var(--rad-ink-secondary)",
-          fontFamily: "var(--font-mono)",
-        }}
-        title="Simulation-only local workspace — never upload real patient data"
-      >
-        SIM
-      </span>
     </nav>
   );
 }

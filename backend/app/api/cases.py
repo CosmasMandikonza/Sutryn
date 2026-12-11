@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlmodel import Session, select
 
 from app.db import get_session
@@ -119,8 +119,19 @@ def create_case(payload: CaseCreate, session: Session = Depends(get_session)):
 
 
 @router.get("", response_model=List[CaseRead])
-def list_cases(session: Session = Depends(get_session)):
+def list_cases(
+    classification: Optional[str] = Query(default=None, pattern="^(standard|example|development_fixture)$"),
+    session: Session = Depends(get_session),
+):
+    """List cases ordered newest-first. Optional `classification` filter for
+    library surfaces (standard | example | development_fixture); omitted
+    returns everything. Null case_class reads as standard."""
     cases = session.exec(select(Case).order_by(Case.created_at.desc())).all()
+    if classification is not None:
+        if classification == "standard":
+            cases = [c for c in cases if (c.case_class or "standard") == "standard"]
+        else:
+            cases = [c for c in cases if c.case_class == classification]
     return [_case_to_read(c, session) for c in cases]
 
 
@@ -149,6 +160,16 @@ def update_case(case_id: UUID, payload: CaseUpdate, session: Session = Depends(g
 
 @router.delete("/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_case(case_id: UUID, session: Session = Depends(get_session)):
+    """Remove a case row.
+
+    KNOWN LIMITATION (documented, not hidden): this endpoint deletes ONLY the
+    case row. Dependent records (video assets, observations, jobs, captures,
+    checkpoints, decisions, reports) and files under the media root are NOT
+    cleaned up — they are orphaned. Because safe deletion is not yet
+    implemented, the product UI deliberately does NOT expose this endpoint;
+    it remains available for explicit administrative/API use and for the
+    regression test that pins the current behavior until safe deletion ships.
+    """
     case = session.get(Case, case_id)
     if not case:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})

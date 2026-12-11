@@ -43,6 +43,8 @@ class CaseRead(BaseModel):
     media_status: str = "empty"
     analysis_status: str = "not_indexed"
     indexed_event_count: int = 0
+    # standard | example | development_fixture (null reads as standard)
+    case_class: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

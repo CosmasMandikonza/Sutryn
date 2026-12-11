@@ -14,6 +14,8 @@ export interface Case {
   media_status: "validated" | "failed" | "empty";
   analysis_status: "indexed" | "preprocessed_no_ai" | "processing" | "not_indexed";
   indexed_event_count: number;
+  /** standard | example | development_fixture (null reads as standard) */
+  case_class?: string | null;
   created_at: string;
   updated_at: string;
 }
