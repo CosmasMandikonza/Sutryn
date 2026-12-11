@@ -11,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Trash2,
   X,
 } from "lucide-react";
 import { casesApi } from "../lib/api";
@@ -136,8 +135,6 @@ export function CasesPage() {
 
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
-  const [deleting, setDeleting] = useState<Case | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -237,24 +234,6 @@ export function CasesPage() {
         setResume(null);
       });
   }, [state, allCases]);
-
-  async function handleDelete() {
-    if (!deleting || deleteBusy) return;
-    setDeleteBusy(true);
-    setActionError(null);
-    try {
-      await casesApi.delete(deleting.id);
-      if (window.localStorage.getItem(RESUME_KEY) === deleting.id) {
-        window.localStorage.removeItem(RESUME_KEY);
-      }
-      setDeleting(null);
-      load();
-    } catch (e) {
-      setActionError((e as Error).message || "Delete failed on the server — the case was kept.");
-    } finally {
-      setDeleteBusy(false);
-    }
-  }
 
   async function handleRename(e: React.FormEvent) {
     if (!renaming) return;
@@ -593,18 +572,7 @@ export function CasesPage() {
                         >
                           <Pencil size={13} /> Rename
                         </button>
-                        <button
-                          role="menuitem"
-                          type="button"
-                          onClick={() => {
-                            setDeleting(c);
-                            setMenuFor(null);
-                          }}
-                          className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-left hover:bg-[#3a1a1a] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                          style={{ background: "transparent", border: "none", color: "#FCA5A5" }}
-                        >
-                          <Trash2 size={13} /> Delete…
-                        </button>
+
                       </div>
                     )}
                   </div>
@@ -711,18 +679,7 @@ export function CasesPage() {
                         >
                           <Pencil size={13} /> Rename
                         </button>
-                        <button
-                          role="menuitem"
-                          type="button"
-                          onClick={() => {
-                            setDeleting(c);
-                            setMenuFor(null);
-                          }}
-                          className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-left hover:bg-[#3a1a1a] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                          style={{ background: "transparent", border: "none", color: "#FCA5A5" }}
-                        >
-                          <Trash2 size={13} /> Delete…
-                        </button>
+
                       </div>
                     )}
                   </div>
@@ -771,44 +728,6 @@ export function CasesPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Delete confirmation */}
-      {deleting && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Confirm deletion">
-          <div className="absolute inset-0" style={{ background: "rgba(4,8,12,0.6)" }} onClick={() => setDeleting(null)} aria-hidden="true" />
-          <div
-            className="relative rounded-xl p-5 w-full max-w-sm flex flex-col gap-3"
-            style={{ background: "var(--rad-surface-elevated, #122733)", border: "1px solid rgba(239,68,68,0.4)" }}
-          >
-            <h2 className="m-0 text-[15px] font-semibold" style={{ color: "#FCA5A5" }}>
-              Delete this case?
-            </h2>
-            <p className="m-0 text-[13px] leading-relaxed" style={{ color: "var(--rad-ink-secondary, #B9CDD6)" }}>
-              "{deleting.title}" and its recordings, evidence and review records will be removed from the
-              server. This cannot be undone.
-            </p>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleting(null)}
-                className="px-3 py-1.5 rounded-lg text-[13px] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                style={{ background: "transparent", border: "1px solid var(--rad-border)", color: "var(--rad-ink-secondary, #B9CDD6)" }}
-              >
-                Keep case
-              </button>
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={deleteBusy}
-                className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-colors hover:bg-[#7f1d1d] disabled:opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-[#47AFC1]"
-                style={{ background: "#B91C1C", color: "#FEE2E2", border: "none" }}
-              >
-                {deleteBusy ? "Deleting…" : "Delete permanently"}
-              </button>
-            </div>
-          </div>
         </div>
       )}
 

@@ -13,6 +13,7 @@ type Chapter = "sight" | "memory" | "sentinel";
 
 interface CheckpointRow {
   id: string;
+  asset_id: string;
   status: string;
   start_ms: number;
   review_question: string;
@@ -45,6 +46,7 @@ export function ProductStage({ caseId, caseTitle }: { caseId: string; caseTitle:
   const [playheadMs, setPlayheadMs] = useState(0);
   const [query, setQuery] = useState("");
   const [searchResult, setSearchResult] = useState<MemorySearchResponse | null>(null);
+  const [searchFailed, setSearchFailed] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [selectedObs, setSelectedObs] = useState<MediaObservation | null>(null);
   const seekSeq = useRef(0);
@@ -71,7 +73,7 @@ export function ProductStage({ caseId, caseTitle }: { caseId: string; caseTitle:
       if (firstAsset) {
         try {
           const obs = await processingApi.listObservations(caseId, firstAsset);
-          if (!cancelled) setObservations(obs);
+          if (!cancelled && activeAsset === 0) setObservations(obs);
         } catch {
           /* reduced state */
         }
@@ -90,6 +92,25 @@ export function ProductStage({ caseId, caseTitle }: { caseId: string; caseTitle:
 
   const current = assets[activeAsset];
 
+  // Observations follow the ACTIVE recording identity; stale responses for a
+  // previous asset are ignored when the identity changes mid-flight.
+  useEffect(() => {
+    if (!current) return;
+    let cancelled = false;
+    const assetIdAtRequest = current.id;
+    processingApi
+      .listObservations(caseId, assetIdAtRequest)
+      .then((obs) => {
+        if (!cancelled && current.id === assetIdAtRequest) setObservations(obs);
+      })
+      .catch(() => {
+        /* reduced state */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [caseId, current]);
+
   const seekTo = useCallback((ms: number) => {
     seekSeq.current += 1;
     setSeekTarget({ timeSeconds: ms / 1000, seq: seekSeq.current });
@@ -106,10 +127,13 @@ export function ProductStage({ caseId, caseTitle }: { caseId: string; caseTitle:
     const q = query.trim();
     if (!q) return;
     setSearching(true);
+    setSearchFailed(null);
     try {
       const res = await memoryApi.search(caseId, { query: q, mode: "multimodal", limit: 5 });
       setSearchResult(res);
-    } catch {
+    } catch (err) {
+      // Distinguish a failed REQUEST from an honest empty result.
+      setSearchFailed((err as Error).message || "Search request failed.");
       setSearchResult(null);
     } finally {
       setSearching(false);
@@ -251,12 +275,22 @@ export function ProductStage({ caseId, caseTitle }: { caseId: string; caseTitle:
                 </button>
               </form>
               <div className="flex flex-col gap-1.5 overflow-y-auto" style={{ maxHeight: 240 }}>
-                {!searchResult && (
+                {searchFailed && (
+                  <p className="m-0 text-[13px]" style={{ color: "#FCA5A5" }} role="alert">
+                    Search request failed: {searchFailed}
+                  </p>
+                )}
+                {!searchFailed && !searchResult && (
                   <p className="m-0 text-[13px]" style={{ color: "var(--rad-ink-muted)" }}>
                     Retrieval runs case-bounded against stored records only.
                   </p>
                 )}
-                {searchResult && searchResult.hits.length === 0 && (
+                {searchResult && searchResult.status !== "ok" && (
+                  <p className="m-0 text-[13px]" style={{ color: "#FBD38D" }}>
+                    {searchResult.message || `Retrieval unavailable (${searchResult.status}).`}
+                  </p>
+                )}
+                {searchResult && searchResult.status === "ok" && searchResult.hits.length === 0 && (
                   <p className="m-0 text-[13px]" style={{ color: "var(--rad-ink-muted)" }}>
                     {searchResult.message || "No matching records — an honest empty result."}
                   </p>
@@ -279,6 +313,34 @@ export function ProductStage({ caseId, caseTitle }: { caseId: string; caseTitle:
                     <p className="text-[13px] m-0 mt-1 leading-snug" style={{ color: "var(--rad-ink-secondary)" }}>
                       {h.excerpt_text}
                     </p>
+                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                      {h.evidence_kind && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded-full"
+                          style={{
+                            background:
+                              h.evidence_kind === "qa_fixture"
+                                ? "rgba(239,169,68,0.16)"
+                                : h.evidence_kind === "live_model"
+                                  ? "var(--rad-accent-soft)"
+                                  : "rgba(127,161,176,0.14)",
+                            color:
+                              h.evidence_kind === "qa_fixture"
+                                ? "#FBD38D"
+                                : h.evidence_kind === "live_model"
+                                  ? "var(--rad-accent-text)"
+                                  : "var(--rad-ink-secondary)",
+                          }}
+                        >
+                          {h.evidence_kind}
+                        </span>
+                      )}
+                      {h.uncertainty_note && (
+                        <span className="text-[10px] truncate" style={{ color: "var(--rad-ink-muted)" }}>
+                          {h.uncertainty_note}
+                        </span>
+                      )}
+                    </div>
                   </button>
                 ))}
               </div>
@@ -310,6 +372,9 @@ export function ProductStage({ caseId, caseTitle }: { caseId: string; caseTitle:
                         {cp.status.replace("_", " ")}
                       </span>
                     </div>
+                    <p className="text-[10px] m-0" style={{ color: "var(--rad-ink-muted)", fontFamily: "var(--font-mono)" }}>
+                      evidence from recording {cp.asset_id.slice(0, 8)}…
+                    </p>
                     <p className="text-[13px] m-0 mt-1 leading-snug" style={{ color: "var(--rad-ink-secondary)" }}>
                       {cp.review_question}
                     </p>

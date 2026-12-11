@@ -160,6 +160,16 @@ def update_case(case_id: UUID, payload: CaseUpdate, session: Session = Depends(g
 
 @router.delete("/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_case(case_id: UUID, session: Session = Depends(get_session)):
+    """Remove a case row.
+
+    KNOWN LIMITATION (documented, not hidden): this endpoint deletes ONLY the
+    case row. Dependent records (video assets, observations, jobs, captures,
+    checkpoints, decisions, reports) and files under the media root are NOT
+    cleaned up — they are orphaned. Because safe deletion is not yet
+    implemented, the product UI deliberately does NOT expose this endpoint;
+    it remains available for explicit administrative/API use and for the
+    regression test that pins the current behavior until safe deletion ships.
+    """
     case = session.get(Case, case_id)
     if not case:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Case {case_id} not found"})
