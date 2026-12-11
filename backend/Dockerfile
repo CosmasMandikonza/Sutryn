@@ -1,10 +1,9 @@
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12-alpine@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     DATABASE_URL=sqlite:////data/sutryn.db MEDIA_LOCAL_DIR=/data/media
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libmagic1 \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 10001 --create-home sutryn \
-    && install -d -o sutryn -g sutryn -m 0750 /data
+RUN apk upgrade --no-cache && apk add --no-cache ffmpeg libmagic \
+    && addgroup -g 10001 sutryn && adduser -D -u 10001 -G sutryn sutryn \
+    && mkdir /data && chown sutryn:sutryn /data && chmod 0750 /data
 WORKDIR /app
 COPY pyproject.toml constraints.txt ./
 COPY app ./app

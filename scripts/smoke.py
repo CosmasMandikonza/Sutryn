@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import httpx
+from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -17,6 +18,10 @@ clip = Path(__file__).resolve().parents[1] / "test_data/sutryn_sim_A_8s.mp4"
 video = clip.read_bytes()
 
 with httpx.Client(base_url=origin, trust_env=False, timeout=30) as client:
+    assert client.get("/health", headers={"Host": "unexpected.invalid"}).status_code == 421
+    assert client.get("/health", headers={"Origin": "https://unrelated.invalid"}).status_code == 403
+    assert client.get("/health", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.get("/health", headers={"Origin": origin}).status_code == 200
     health = client.get("/health").raise_for_status().json()
     assert health["status"] == "ok" and health["service"] == "sutryn-backend"
     assert health["integrations"]["gemini"] == "not_configured", "Use a disposable stack with empty keys"
@@ -49,7 +54,13 @@ with httpx.Client(base_url=origin, trust_env=False, timeout=30) as client:
     partial = client.get(url, headers={"Range": "bytes=0-15"})
     assert partial.status_code == 206 and partial.content == video[:16]
     assert partial.headers["content-range"] == f"bytes 0-15/{len(video)}"
-    with connect(f"ws://127.0.0.1:{args.port}/ws/cases/{cid}/voice", open_timeout=10) as ws:
+    voice = f"ws://127.0.0.1:{args.port}/ws/cases/{cid}/voice"
+    try:
+        with connect(voice, origin="https://unrelated.invalid", open_timeout=10):
+            raise AssertionError("Unexpected cross-origin voice connection")
+    except InvalidStatus as denied:
+        assert denied.response.status_code == 403
+    with connect(voice, origin=origin, open_timeout=10) as ws:
         ws.send(json.dumps({"type": "start"}))
         assert json.loads(ws.recv(timeout=10))["adapter_status"] == "offline_unconfigured"
 print(f"{args.mode} passed: case, upload, SPA, {len(assets)} GLBs, media bytes, range and voice WebSocket")

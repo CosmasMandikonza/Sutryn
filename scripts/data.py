@@ -14,23 +14,50 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+CHECK_DB = (
+    "import sqlite3, sys; db=sqlite3.connect('file:/data/sutryn.db?mode=ro', uri=True); "
+    "db.execute('select id from [case] limit 0'); db.execute('select id from videoasset limit 0'); "
+    "sys.exit(0 if db.execute('pragma integrity_check').fetchall() == [('ok',)] else 1)"
+)
+
+
+def backend_mount(compose, volume):
+    cid = run(*compose, "ps", "-a", "-q", "backend", capture_output=True, text=True).stdout.strip()
+    if not cid:
+        return None
+    mounts = json.loads(run("docker", "inspect", "-f", "{{json .Mounts}}", cid, capture_output=True).stdout)
+    if not any(m["Destination"] == "/data" and m.get("Name") == volume for m in mounts):
+        raise ValueError("Configured volume differs from the attached backend data volume")
+    return cid
+
+
 def backup(compose, archive, *, restart=True):
-    """Stop the sole SQLite/media writer and atomically publish a complete archive."""
+    """Snapshot the exact attached volume using the backend container's own image."""
     if archive.exists():
         raise ValueError(f"Archive already exists: {archive}")
-    running = run(*compose, "ps", "--status", "running", "-q", "backend", capture_output=True).stdout.strip()
-    if running:
+    config = json.loads(run(*compose, "config", "--format", "json", capture_output=True).stdout)
+    volume = config["volumes"]["app_data"]["name"]
+    cid = backend_mount(compose, volume)
+    if not cid:
+        raise ValueError("Cannot identify the backend container for backup")
+    image, status = run("docker", "inspect", "-f", "{{.Image}} {{.State.Running}}",
+                        cid, capture_output=True, text=True).stdout.split()
+    if status == "true":
         run(*compose, "stop", "backend")
     try:
+        if run("docker", "ps", "-q", "--filter", f"volume={volume}", capture_output=True).stdout.strip():
+            raise ValueError("Another running container has the data volume mounted")
+        helper = ["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                  "--cap-drop", "ALL", "-v", f"{volume}:/data:ro", image]
+        run(*helper, "python", "-c", CHECK_DB)
         with tempfile.NamedTemporaryFile(dir=archive.parent) as tmp:
-            run(*compose, "run", "--no-deps", "--rm", "-T", "backend",
-                "sh", "-ec", "test -s /data/sutryn.db && tar -C /data -czf - .", stdout=tmp)
+            run(*helper, "tar", "-C", "/data", "-czf", "-", ".", stdout=tmp)
             tmp.flush()
             os.fsync(tmp.fileno())
             os.link(tmp.name, archive)
     finally:
-        if running and restart:
-            run(*compose, "start", "backend")
+        if status == "true" and (restart or not archive.exists()):
+            run("docker", "start", cid)
 
 
 def restore(compose, archive, volume):
@@ -65,8 +92,7 @@ def restore(compose, archive, volume):
             "-v", f"{volume}:/data", image, "sh", "-ec",
             "test -z \"$(ls -A /data)\" && tar -C /data --no-same-owner -xzf -", stdin=stream)
     run("docker", "run", "--rm", "--network", "none", "-v", f"{volume}:/data:ro", image,
-        "python", "-c", "import sqlite3; db=sqlite3.connect('file:/data/sutryn.db?mode=ro', uri=True); "
-        "assert db.execute('pragma integrity_check').fetchall() == [('ok',)]")
+        "python", "-c", CHECK_DB)
     print(f"Validated recovery volume {volume}. Select it using SUTRYN_DATA_VOLUME.", flush=True)
 
 

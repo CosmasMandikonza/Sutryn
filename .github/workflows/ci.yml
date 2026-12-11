@@ -43,6 +43,8 @@ jobs:
       - run: npm run build
 
   containers:
+    outputs:
+      release-digest: ${{ steps.package.outputs.digest }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -53,6 +55,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: {python-version: '3.12'}
+      - run: python scripts/test_release.py
       - run: python -m pip install -c backend/constraints.txt httpx websockets
       - run: docker compose up -d --build --wait --wait-timeout 150
       - name: Verify APIs, assets, byte ranges and WebSockets across recreation
@@ -67,8 +70,12 @@ jobs:
           SUTRYN_DATA_VOLUME=sutrynci_recovery docker compose up -d --wait --wait-timeout 150
           python scripts/smoke.py verify "$RUNNER_TEMP/receipt.json"
       - name: Package the tested images
+        id: package
         if: github.event_name == 'push' && github.repository == 'CosmasMandikonza/Sutryn' && github.ref == 'refs/heads/main' && vars.SUTRYN_DEPLOY_ENABLED == 'true'
-        run: scripts/package-release.sh "$GITHUB_SHA" "$RUNNER_TEMP/release.tar"
+        run: |
+          scripts/package-release.sh "$GITHUB_SHA" "$RUNNER_TEMP/release.tar"
+          digest=$(sha256sum "$RUNNER_TEMP/release.tar" | cut -d " " -f 1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'push' && github.repository == 'CosmasMandikonza/Sutryn' && github.ref == 'refs/heads/main' && vars.SUTRYN_DEPLOY_ENABLED == 'true'
         with:
@@ -95,7 +102,7 @@ jobs:
 
   deploy:
     name: Deploy approved release
-    needs: verified
+    needs: [verified, containers]
     if: github.event_name == 'push' && github.repository == 'CosmasMandikonza/Sutryn' && github.ref == 'refs/heads/main' && vars.SUTRYN_DEPLOY_ENABLED == 'true'
     environment: sutryn-production
     concurrency:
@@ -104,6 +111,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-${{ github.sha }}-${{ github.run_attempt }}
@@ -113,6 +122,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_HOST: ${{ vars.SUTRYN_SSH_HOST }}
           DEPLOY_USER: ${{ vars.SUTRYN_SSH_USER }}
+          RELEASE_DIGEST: ${{ needs.containers.outputs.release-digest }}
+          SIGNING_KEY: ${{ secrets.SUTRYN_RELEASE_SIGNING_KEY }}
           DEPLOY_KEY: ${{ secrets.SUTRYN_SSH_KEY }}
           HOST_KEYS: ${{ secrets.SUTRYN_SSH_KNOWN_HOSTS }}
         run: |
@@ -124,6 +135,9 @@ jobs:
           trap 'rm -rf "$keydir"' EXIT
           printf '%s\n' "$DEPLOY_KEY" > "$keydir/key"
           printf '%s\n' "$HOST_KEYS" > "$keydir/known_hosts"
-          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+          printf '%s\n' "$SIGNING_KEY" > "$keydir/signing"
+          unset SIGNING_KEY DEPLOY_KEY HOST_KEYS GH_TOKEN
+          python3 scripts/send-release.py "$RUNNER_TEMP/payload/release.tar" "$GITHUB_SHA" "$RELEASE_DIGEST" "$keydir/signing" \
+            ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$keydir/known_hosts" -i "$keydir/key" \
-            "$DEPLOY_USER@$DEPLOY_HOST" "receive $GITHUB_SHA" < "$RUNNER_TEMP/payload/release.tar"
+            "$DEPLOY_USER@$DEPLOY_HOST" "receive $GITHUB_SHA"
