@@ -41,3 +41,8 @@ test_data/royal_society_microrobot_sim_16s.mp4
 
 # Office lock files (open documents)
 ~$*.*
+# Local deployment configuration and backup archives
+.env
+.env.*
+!.env.example
+*.tar.gz

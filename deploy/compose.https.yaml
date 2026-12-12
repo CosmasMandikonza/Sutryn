@@ -1,0 +1,10 @@
+services:
+  proxy:
+    ports: ["${SUTRYN_TLS_IP:?Set the approved interface IP}:443:443"]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    environment:
+      SUTRYN_TLS_MODE: https
+      SUTRYN_DOMAIN: ${SUTRYN_DOMAIN:?Set the approved domain}
+      SUTRYN_ACCESS_USER: ${SUTRYN_ACCESS_USER:?Set the protected access username}
+      SUTRYN_ACCESS_HASH: ${SUTRYN_ACCESS_HASH:?Set a Caddy password hash}

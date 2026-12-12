@@ -1,0 +1,47 @@
+{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+}
+
+(application) {
+	route {
+		@backend path /health /api /api/* /media /media/* /ws /ws/*
+		route @backend {
+			@foreignOrigin expression `{http.request.header.Origin} != "" && {http.request.header.Origin} != {http.request.scheme} + "://" + {http.request.hostport}`
+			respond @foreignOrigin 403
+			@crossSite header Sec-Fetch-Site cross-site
+			respond @crossSite 403
+			reverse_proxy backend:8000 {
+				header_up -Authorization
+			}
+		}
+		reverse_proxy frontend:8080 {
+			header_up -Authorization
+		}
+	}
+}
+
+(private) {
+	http://:8080 {
+		route {
+			@foreignHost not host localhost 127.0.0.1
+			respond @foreignHost 421
+			import application
+		}
+	}
+}
+
+(https) {
+	https://{$SUTRYN_DOMAIN} {
+		basic_auth {
+			{$SUTRYN_ACCESS_USER} {$SUTRYN_ACCESS_HASH}
+		}
+		import application
+	}
+}
+
+import private
+(disabled) {
+}
+import {$SUTRYN_TLS_MODE:disabled}
