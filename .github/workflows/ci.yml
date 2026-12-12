@@ -58,6 +58,11 @@ jobs:
       - run: python scripts/test_release.py
       - run: python -m pip install -c backend/constraints.txt httpx websockets
       - run: docker compose up -d --build --wait --wait-timeout 150
+      - name: Verify both services ship the same Caddy binary
+        run: |
+          frontend=$(docker compose exec -T frontend sha256sum /usr/bin/caddy)
+          proxy=$(docker compose exec -T proxy sha256sum /usr/bin/caddy)
+          test "$frontend" = "$proxy"
       - name: Verify APIs, assets, byte ranges and WebSockets across recreation
         run: |
           python scripts/smoke.py seed "$RUNNER_TEMP/receipt.json"

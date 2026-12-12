@@ -107,7 +107,17 @@ For an operator-authorized rollback run `python3 /opt/sutryn/bin/release.py roll
 
 Dockerfiles pin multi-architecture base digests. The frontend uses its npm lockfile and the backend constrains runtime Python packages. Alpine installs available security updates during clean builds, so rebuilding later can resolve different OS packages. CI promotes the tested image IDs. Refresh base digests, rebuild without cached OS layers, rescan and retest before enabling a release.
 
-The December 11 audit found three High advisories in Go libraries embedded in the pinned Caddy 2.11.9 binary. Both Caddy services use it. The configured application routes serve static files and proxy requests. The affected functions concern JWK parsing, zstd decoding and HTML parsing. The static server uses zstd for response **encoding**. Reassess these dependencies before enabling remote HTTPS or changing Caddy modules; keep the default private. [JWK advisory](https://osv.dev/vulnerability/CVE-2026-116587) · [zstd advisory](https://osv.dev/vulnerability/CVE-2026-116591) · [HTML advisory](https://osv.dev/vulnerability/CVE-2026-78661)
+The December 11 audit identified three High advisories in the stock Caddy 2.11.9 binary. That was the latest stable Caddy release checked. Both the frontend and the proxy build the standard 2.11.9 module set with the official xcaddy builder and the three upstream fixes below. The Go toolchain stays in the build stage. Keep the dependency pins in both Dockerfiles in sync until an official Caddy image incorporates them. [Caddy release](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)
+
+| Advisory | Exposure in Sutryn before patching | Shipped fix |
+| --- | --- | --- |
+| CVE-2026-116587 · RSA JWK parsing | Caddy’s PKI module pulls in JOSE v3 via Smallstep. The application proxy uses Basic Auth for optional HTTPS and exposes no JWK import or ACME server endpoint. Unbounded RSA key validation could exhaust CPU if an untrusted key reached the affected parser. | The v3 maintainer backported the bounds checks after v3.0.5. Both images pin the exact upstream revision `0e502b87c7aa`. The advisory does not list a fixed v3 release, so version-range scanners can continue to flag it. [Upstream backport](https://github.com/go-jose/go-jose/commit/0e502b87c7aa651155b11ae8e195ec33ce10230a) · [Go advisory](https://pkg.go.dev/vuln/GO-2026-6810) |
+| CVE-2026-116591 · zstd decoder panic | The static server encodes outbound responses. Neither Caddyfile enables request-body zstd decompression. The affected decoder can terminate a process receiving malformed compressed input. | `github.com/klauspost/compress v1.20.5`. [Go advisory](https://pkg.go.dev/vuln/GO-2026-6865) |
+| CVE-2026-78661 · HTML parser resource exhaustion | Static SPA delivery and reverse proxying serve HTML bytes directly. No route invokes the affected HTML parser on submitted markup. | `golang.org/x/net v0.65.0`. [Go advisory](https://pkg.go.dev/vuln/GO-2026-6860) |
+
+Both builds also pin the OpenTelemetry log SDK to v1.48.0 to address a separate finding during the rebuild. On December 11, Trivy 0.77.0 reported zero findings across the Alpine packages and Go binaries in both final Linux ARM64 images. CI compares the Caddy binary digests between services on the hosted runner.
+
+Reassess reachability when enabling additional modules, changing the certificate trust model or adding new proxy handlers. Before retiring the overrides, inspect both replacement binaries with `caddy build-info` and rescan the exact images.
 
 ## Student credit and resource budget
 
